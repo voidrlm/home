@@ -11,6 +11,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import home_core as core  # noqa: E402
+import home_kasa  # noqa: E402
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -83,7 +84,7 @@ class Tile(Gtk.Button):
             state = "On" if on else "Off"
             if self.code == "power_go":
                 state = "Cleaning" if on else "Docked"
-            if on and d.get("bright") and self.code in ("switch_led", "switch"):
+            if on and d.get("bright") and self.code in ("switch_led", "switch", "on"):
                 b = d["bright"]
                 v = st.get(b["code"])
                 if isinstance(v, (int, float)) and b["max"] > b["min"]:
@@ -113,6 +114,7 @@ class HomeWindow(Adw.ApplicationWindow):
         self.login = None
         self.poll_id = 0
         self.layout_key = None
+        self.kasa = None
 
         self.toasts = Adw.ToastOverlay()
         view = Adw.ToolbarView()
@@ -129,6 +131,9 @@ class HomeWindow(Adw.ApplicationWindow):
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Menu", primary=True))
         view.add_top_bar(header)
+        self.banner = Adw.Banner(button_label="Sign In")
+        self.banner.connect("button-clicked", lambda *_: self.kasa_login_dialog())
+        view.add_top_bar(self.banner)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         view.set_content(self.stack)
         self.toasts.set_child(view)
@@ -220,6 +225,7 @@ class HomeWindow(Adw.ApplicationWindow):
         self._page("devices", scroller)
 
     def show(self, name):
+        self.page = name
         self.stack.set_visible_child_name(name)
         signed_in = name in ("devices", "loading", "error", "empty")
         self.refresh_btn.set_visible(signed_in)
@@ -233,6 +239,12 @@ class HomeWindow(Adw.ApplicationWindow):
         if not core.runtime_ready():
             self.show("setup")
             return
+        if home_kasa.available():
+            self.kasa = home_kasa.Kasa(
+                on_update=lambda d: idle(self.on_device_update, d),
+                on_login_needed=lambda hosts: idle(self.on_kasa_login_needed, hosts))
+            self.kasa.refresh()
+            GLib.timeout_add_seconds(15, self._kasa_poll)
         auth = core.load_auth()
         if not auth:
             self.show_signin()
@@ -367,6 +379,8 @@ class HomeWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------ devices
 
     def refresh(self):
+        if self.kasa:
+            self.kasa.refresh()
         if not self.cloud:
             return
         cloud = self.cloud
@@ -405,7 +419,9 @@ class HomeWindow(Adw.ApplicationWindow):
         self.pool.submit(work).add_done_callback(lambda f: idle(done, f))
 
     def set_devices(self, devices, scenes):
-        self.devices = {d["id"]: d for d in devices}
+        kept = {k: d for k, d in self.devices.items() if d.get("source") == "kasa"}
+        self.devices = {d["id"]: d for d in devices if d.get("source") != "kasa"}
+        self.devices.update(kept)
         self.scenes = scenes
         self.render()
 
@@ -416,6 +432,8 @@ class HomeWindow(Adw.ApplicationWindow):
                              for d in self.devices.values())))
 
     def render(self):
+        if getattr(self, "page", None) in ("setup", "signin", "qr"):
+            return
         if not self.devices:
             self.show("empty")
             self.update_title()
@@ -522,13 +540,14 @@ class HomeWindow(Adw.ApplicationWindow):
             self.on_tile_menu(tile)
 
     def send(self, d, values):
-        if not self.cloud:
+        kasa = d.get("source") == "kasa"
+        target = self.kasa if kasa else self.cloud
+        if not target:
             return
         before = {c: d["status"].get(c) for c in values}
         d["status"].update(values)
         self._update_tiles(d["id"])
         self.update_title()
-        cloud = self.cloud
 
         def done(fut):
             try:
@@ -545,7 +564,7 @@ class HomeWindow(Adw.ApplicationWindow):
                 else:
                     self.toast(f"Couldn't change {d['name']}: {e}")
 
-        self.pool.submit(cloud.set_many, d["id"], values).add_done_callback(
+        self.pool.submit(target.set_many, d["id"], values).add_done_callback(
             lambda f: idle(done, f))
 
     def on_tile_menu(self, tile):
@@ -584,7 +603,7 @@ class HomeWindow(Adw.ApplicationWindow):
                 b.connect("clicked", lambda _b, a=act: (
                     self.send(d, dict(a["values"])), pop.popdown()))
                 box.append(b)
-        elif d.get("bright") and tile.code in ("switch_led", "switch"):
+        elif d.get("bright") and tile.code in ("switch_led", "switch", "on"):
             b = d["bright"]
             box.append(Gtk.Label(label="Brightness", xalign=0, css_classes=["heading"]))
             cur = d["status"].get(b["code"], b["max"])
@@ -646,6 +665,56 @@ class HomeWindow(Adw.ApplicationWindow):
 
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=3))
+
+    def _kasa_poll(self):
+        if self.kasa and self.get_visible() and self.stack.get_visible_child_name() == "devices":
+            self.kasa.poll()
+        return True
+
+    def on_kasa_login_needed(self, hosts):
+        n = len(hosts)
+        self.banner.set_title(f"Found {n} Kasa device{'s' if n > 1 else ''} — "
+                              "sign in with your Kasa account to control "
+                              f"{'them' if n > 1 else 'it'}")
+        self.banner.set_revealed(True)
+
+    def kasa_login_dialog(self):
+        lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        email = Adw.EntryRow(title="Email")
+        password = Adw.PasswordEntryRow(title="Password")
+        lst.append(email)
+        lst.append(password)
+        dlg = Adw.AlertDialog(
+            heading="Kasa Sign In",
+            body="Your Kasa (TP-Link) account. It's only used on your network to "
+                 "unlock the plug; Home keeps a key derived from it, not your password.",
+            extra_child=lst, default_response="signin", close_response="cancel")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("signin", "Sign In")
+        dlg.set_response_appearance("signin", Adw.ResponseAppearance.SUGGESTED)
+        password.connect("entry-activated", lambda *_: dlg.response("signin"))
+
+        def on_response(_d, resp):
+            if resp != "signin":
+                return
+            fut = self.kasa.login(email.get_text(), password.get_text())
+            self.banner.set_button_label(None)
+
+            def done(f):
+                self.banner.set_button_label("Sign In")
+                try:
+                    n = f.result()
+                except Exception as e:
+                    self.toast(str(e))
+                    return
+                self.banner.set_revealed(False)
+                self.toast(f"Connected {n} Kasa device{'s' if n > 1 else ''}")
+
+            fut.add_done_callback(lambda f: idle(done, f))
+
+        dlg.connect("response", on_response)
+        dlg.present(self)
+        email.grab_focus()
 
     def on_close(self, *_):
         if self.cloud:

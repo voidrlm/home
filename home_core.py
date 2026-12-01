@@ -24,7 +24,7 @@ _xdg_data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
 CONFIG_DIR = Path(os.environ.get("HOMEAPP_CONFIG_DIR") or _xdg_config / "home")
 DATA_DIR = Path(os.environ.get("HOMEAPP_DATA_DIR") or _xdg_data / "home")
 RUNTIME = DATA_DIR / "runtime"
-RUNTIME_PACKAGES = ["tuya-device-sharing-sdk", "cryptography", "qrcode"]
+RUNTIME_PACKAGES = ["tuya-device-sharing-sdk", "cryptography", "qrcode", "python-kasa"]
 
 AUTH_FILE = CONFIG_DIR / "auth.json"
 CACHE_FILE = CONFIG_DIR / "cache.json"
