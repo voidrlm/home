@@ -37,6 +37,14 @@ def idle(fn, *args):
     GLib.idle_add(lambda: (fn(*args), False)[1])
 
 
+def remote_label(key):
+    import re
+    nice = {"Volume+": "Vol +", "Volume-": "Vol −", "Channel+": "Ch +",
+            "Channel-": "Ch −", "NegativeIon": "Ion", "PowerOn": "On",
+            "PowerOff": "Off", "Previous": "Prev"}
+    return nice.get(key) or re.sub(r"(?<=[a-z])(?=[A-Z])", " ", key)
+
+
 class Tile(Gtk.Button):
     def __init__(self, win, dev_id, code=None):
         super().__init__(css_classes=["card", "tile"], hexpand=True)
@@ -73,6 +81,8 @@ class Tile(Gtk.Button):
             state = "Offline"
         elif self.code:
             state = "On" if on else "Off"
+            if self.code == "power_go":
+                state = "Cleaning" if on else "Docked"
             if on and d.get("bright") and self.code in ("switch_led", "switch"):
                 b = d["bright"]
                 v = st.get(b["code"])
@@ -80,7 +90,9 @@ class Tile(Gtk.Button):
                     pct = round(100 * (v - b["min"]) / (b["max"] - b["min"]))
                     state = f"{max(1, pct)}%"
         else:
-            state = core.reading(d) or ("Tap to open" if d.get("curtain") else "")
+            state = core.reading(d) or ("Remote" if d.get("remote") else
+                                        "IR hub" if d["kind"] == "hub" else
+                                        "Tap to open" if d.get("curtain") else "")
         self.state.set_label(f"{sub} · {state}" if sub and state else sub or state)
         for cls, want in (("on", on and d["online"]), ("offline", not d["online"]),
                           ("light", is_light)):
@@ -452,7 +464,8 @@ class HomeWindow(Adw.ApplicationWindow):
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                                column_spacing=12, row_spacing=12,
                                min_children_per_line=2, max_children_per_line=6)
-            devs = sorted(groups[room], key=lambda d: (not d["controls"], d["name"].lower()))
+            devs = sorted(groups[room], key=lambda d: (
+                not d["online"], not (d["controls"] or d.get("remote")), d["name"].lower()))
             for d in devs:
                 for code in [c["code"] for c in d["controls"]] or [None]:
                     t = Tile(self, d["id"], code)
@@ -505,7 +518,7 @@ class HomeWindow(Adw.ApplicationWindow):
             return
         if tile.code:
             self.send(d, {tile.code: not bool(d["status"].get(tile.code))})
-        elif d.get("curtain"):
+        elif d.get("curtain") or d.get("remote"):
             self.on_tile_menu(tile)
 
     def send(self, d, values):
@@ -555,6 +568,22 @@ class HomeWindow(Adw.ApplicationWindow):
                     self.send(d, {"control": v}), pop.popdown()))
                 row.append(b)
             box.append(row)
+        elif d.get("remote"):
+            grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                               min_children_per_line=3, max_children_per_line=4,
+                               column_spacing=6, row_spacing=6)
+            for key in d["remote"]:
+                b = Gtk.Button(label=remote_label(key))
+                b.connect("clicked", lambda _b, k=key: self.press(d, k))
+                grid.append(b)
+            self._unfocus_children(grid)
+            box.append(grid)
+        elif d.get("actions") and tile.code == d["controls"][0]["code"]:
+            for act in d["actions"]:
+                b = Gtk.Button(label=act["label"], css_classes=["flat"])
+                b.connect("clicked", lambda _b, a=act: (
+                    self.send(d, dict(a["values"])), pop.popdown()))
+                box.append(b)
         elif d.get("bright") and tile.code in ("switch_led", "switch"):
             b = d["bright"]
             box.append(Gtk.Label(label="Brightness", xalign=0, css_classes=["heading"]))
@@ -584,6 +613,21 @@ class HomeWindow(Adw.ApplicationWindow):
         pop.set_parent(tile)
         pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
         pop.popup()
+
+    def press(self, d, key):
+        """IR remote button: stateless, so no optimistic update."""
+        if not self.cloud:
+            return
+        cloud = self.cloud
+
+        def done(fut):
+            try:
+                fut.result()
+            except Exception as e:
+                self.toast(f"Couldn't send {remote_label(key)}: {e}")
+
+        self.pool.submit(cloud.set, d["id"], key, key).add_done_callback(
+            lambda f: idle(done, f))
 
     def run_scene(self, s):
         if not self.cloud:
