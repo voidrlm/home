@@ -8,10 +8,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 import home_core as core  # noqa: E402
 import home_kasa  # noqa: E402
+import home_settings  # noqa: E402
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -29,9 +30,6 @@ CSS = """
 .room-title { font-weight: 700; font-size: 1.1em; margin: 18px 4px 8px; }
 .qr-card { background: white; border-radius: 16px; padding: 18px; }
 """
-
-USER_CODE_HELP = ("In the Smart Life app, go to Me → Settings (gear) → "
-                  "Account and Security → User Code.")
 
 
 def idle(fn, *args):
@@ -108,13 +106,14 @@ class HomeWindow(Adw.ApplicationWindow):
         self.set_size_request(360, 400)
         self.pool = ThreadPoolExecutor(4)
         self.cloud = None
+        self.kasa = None
+        self.settings = None
         self.devices = {}       # id -> dict
         self.scenes = []
         self.tiles = {}         # id -> [Tile]
-        self.login = None
-        self.poll_id = 0
+        self.sections = []      # (title label | None, flowbox, [(child, search text)])
         self.layout_key = None
-        self.kasa = None
+        self.page = None
 
         self.toasts = Adw.ToastOverlay()
         view = Adw.ToolbarView()
@@ -126,24 +125,46 @@ class HomeWindow(Adw.ApplicationWindow):
                                       action_name="win.refresh")
         header.pack_start(self.refresh_btn)
         menu = Gio.Menu()
-        menu.append("Sign Out", "win.sign-out")
+        menu.append("Settings", "win.settings")
         menu.append("About Home", "app.about")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Menu", primary=True))
+        self.search_btn = Gtk.ToggleButton(icon_name="system-search-symbolic",
+                                           tooltip_text="Search (Ctrl+F)")
+        header.pack_end(self.search_btn)
         view.add_top_bar(header)
-        self.banner = Adw.Banner(button_label="Sign In")
-        self.banner.connect("button-clicked", lambda *_: self.kasa_login_dialog())
+
+        self.search = Gtk.SearchEntry(placeholder_text="Search devices and rooms",
+                                      hexpand=True)
+        self.search.connect("search-changed", lambda *_: self.apply_search())
+        self.search.connect("stop-search", lambda *_: self.search_btn.set_active(False))
+        self.search_bar = Gtk.SearchBar(child=Adw.Clamp(maximum_size=500, child=self.search))
+        self.search_bar.connect_entry(self.search)
+        self.search_bar.set_key_capture_widget(self)
+        self.search_bar.bind_property("search-mode-enabled", self.search_btn, "active",
+                                      GObject.BindingFlags.BIDIRECTIONAL
+                                      | GObject.BindingFlags.SYNC_CREATE)
+        self.search_bar.connect("notify::search-mode-enabled", lambda *_: (
+            None if self.search_bar.get_search_mode() else self.search.set_text("")))
+        view.add_top_bar(self.search_bar)
+
+        self.banner = Adw.Banner(button_label="Link Kasa")
+        self.banner.connect("button-clicked", lambda *_: self.open_settings())
         view.add_top_bar(self.banner)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         view.set_content(self.stack)
         self.toasts.set_child(view)
         self.set_content(self.toasts)
 
-        for name, fn in (("refresh", self.refresh), ("sign-out", self.sign_out)):
+        for name, fn in (("refresh", self.refresh), ("settings", self.open_settings),
+                         ("search", lambda: self.search_bar.set_search_mode(
+                             not self.search_bar.get_search_mode()))):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda *_, f=fn: f())
             self.add_action(a)
         app.set_accels_for_action("win.refresh", ["<Ctrl>r", "F5"])
+        app.set_accels_for_action("win.settings", ["<Ctrl>comma"])
+        app.set_accels_for_action("win.search", ["<Ctrl>f"])
 
         self._build_pages()
         self.connect("close-request", self.on_close)
@@ -155,51 +176,15 @@ class HomeWindow(Adw.ApplicationWindow):
         self.stack.add_named(child, name)
 
     def _build_pages(self):
-        # One-time setup of the Tuya library.
+        # One-time setup of the device libraries.
         self.setup_btn = Gtk.Button(label="Set Up", halign=Gtk.Align.CENTER,
                                     css_classes=["pill", "suggested-action"])
         self.setup_btn.connect("clicked", lambda *_: self.install_runtime())
         self.setup_page = Adw.StatusPage(
-            icon_name="home-light-symbolic", title="One-time setup",
-            description="Home needs Tuya's sign-in library (about 15 MB).",
+            icon_name=core.ICON, title="One-time setup",
+            description="Home needs the Tuya and Kasa libraries (about 20 MB).",
             child=self.setup_btn)
         self._page("setup", self.setup_page)
-
-        # Sign in: user code.
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-        self.code_row = Adw.EntryRow(title="User Code")
-        self.code_row.connect("entry-activated", lambda *_: self.begin_login())
-        self.code_row.connect("changed", lambda r: self.continue_btn.set_sensitive(
-            bool(r.get_text().strip())))
-        lst.append(self.code_row)
-        box.append(lst)
-        self.continue_btn = Gtk.Button(label="Continue", halign=Gtk.Align.CENTER,
-                                       sensitive=False,
-                                       css_classes=["pill", "suggested-action"])
-        self.continue_btn.connect("clicked", lambda *_: self.begin_login())
-        box.append(self.continue_btn)
-        clamp = Adw.Clamp(maximum_size=360, child=box)
-        self._page("signin", Adw.StatusPage(
-            icon_name="home-light-symbolic", title="Connect Smart Life",
-            description=USER_CODE_HELP, child=clamp))
-
-        # Sign in: QR code.
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
-                      halign=Gtk.Align.CENTER)
-        self.qr = Gtk.DrawingArea(content_width=220, content_height=220)
-        self.qr.set_draw_func(self._draw_qr)
-        self.qr_matrix = None
-        box.append(Gtk.Frame(child=self.qr, css_classes=["qr-card"],
-                             halign=Gtk.Align.CENTER))
-        back = Gtk.Button(label="Back", halign=Gtk.Align.CENTER, css_classes=["pill"])
-        back.connect("clicked", lambda *_: self.show_signin())
-        box.append(back)
-        self._page("qr", Adw.StatusPage(
-            title="Scan with Smart Life",
-            description="In the Smart Life app, tap the scan icon at the top "
-                        "right of the Home tab, scan this code and confirm.",
-            child=box))
 
         self._page("loading", Adw.Spinner(halign=Gtk.Align.CENTER,
                                           valign=Gtk.Align.CENTER,
@@ -211,27 +196,32 @@ class HomeWindow(Adw.ApplicationWindow):
                                          title="Couldn't reach Tuya", child=retry)
         self._page("error", self.error_page)
 
-        self.empty_page = Adw.StatusPage(
-            icon_name="home-device-symbolic", title="No devices",
-            description="Devices you add in the Smart Life app show up here.")
+        self.empty_btn = Gtk.Button(label="Open Settings", halign=Gtk.Align.CENTER,
+                                    css_classes=["pill", "suggested-action"])
+        self.empty_btn.connect("clicked", lambda *_: self.open_settings())
+        self.empty_page = Adw.StatusPage(icon_name=core.ICON, child=self.empty_btn)
         self._page("empty", self.empty_page)
 
+        self.no_results = Adw.StatusPage(icon_name="system-search-symbolic",
+                                         title="No matches")
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                margin_top=6, margin_bottom=24, margin_start=16,
                                margin_end=16)
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
                                       child=Adw.Clamp(maximum_size=1000,
                                                       child=self.content))
-        self._page("devices", scroller)
+        overlay = Gtk.Overlay(child=scroller)
+        overlay.add_overlay(self.no_results)
+        self.no_results.set_visible(False)
+        self._page("devices", overlay)
 
     def show(self, name):
         self.page = name
         self.stack.set_visible_child_name(name)
-        signed_in = name in ("devices", "loading", "error", "empty")
-        self.refresh_btn.set_visible(signed_in)
-        self.lookup_action("sign-out").set_enabled(self.cloud is not None)
-        if name != "qr":
-            self._stop_poll()
+        self.refresh_btn.set_visible(name != "setup")
+        self.search_btn.set_visible(name == "devices")
+        if name != "devices":
+            self.search_bar.set_search_mode(False)
 
     # ------------------------------------------------------------ startup
 
@@ -246,16 +236,16 @@ class HomeWindow(Adw.ApplicationWindow):
             self.kasa.refresh()
             GLib.timeout_add_seconds(15, self._kasa_poll)
         auth = core.load_auth()
-        if not auth:
-            self.show_signin()
-            return
-        self.connect_cloud(auth)
-        cache = core.load_cache()
-        if cache.get("devices"):
-            self.set_devices(cache["devices"], cache.get("scenes", []))
+        if auth:
+            self.connect_cloud(auth)
+            cache = core.load_cache()
+            if cache.get("devices"):
+                self.set_devices(cache["devices"], cache.get("scenes", []))
+            else:
+                self.show("loading")
+            self.refresh()
         else:
-            self.show("loading")
-        self.refresh()
+            self.render()
 
     def connect_cloud(self, auth):
         self.cloud = core.Cloud(auth, on_update=lambda d: idle(self.on_device_update, d))
@@ -292,89 +282,37 @@ class HomeWindow(Adw.ApplicationWindow):
 
         run()
 
-    # ------------------------------------------------------------ sign in
+    # ------------------------------------------------------------ accounts
 
-    def show_signin(self):
-        self.login = None
-        self.show("signin")
-        self.code_row.grab_focus()
-
-    def begin_login(self):
-        code = self.code_row.get_text().strip()
-        if not code:
+    def open_settings(self):
+        if self.page == "setup":
             return
-        self.continue_btn.set_sensitive(False)
+        if self.settings is None:
+            self.settings = home_settings.SettingsDialog(self)
+            self.settings.connect("closed", lambda *_: setattr(self, "settings", None))
+        self.settings.update()
+        self.settings.present(self)
 
-        def work():
-            login = core.QRLogin(code)
-            text = login.start()
-            return login, core.qr_matrix(text)
+    def _settings_changed(self):
+        if self.settings is not None:
+            self.settings.update()
 
-        def done(fut):
-            self.continue_btn.set_sensitive(True)
-            try:
-                self.login, self.qr_matrix = fut.result()
-            except Exception as e:
-                self.toast(str(e) or "Couldn't start sign-in")
-                return
-            self.qr.queue_draw()
-            self.show("qr")
-            self._stop_poll()
-            self.poll_id = GLib.timeout_add_seconds(2, self._poll_login)
+    def link_tuya(self, auth):
+        self.connect_cloud(auth)
+        self.refresh()
 
-        self.pool.submit(work).add_done_callback(lambda f: idle(done, f))
-
-    def _stop_poll(self):
-        if self.poll_id:
-            GLib.source_remove(self.poll_id)
-            self.poll_id = 0
-
-    def _poll_login(self):
-        login = self.login
-        if login is None or getattr(self, "_polling", False):
-            return bool(login)
-        self._polling = True
-
-        def done(fut):
-            self._polling = False
-            try:
-                auth = fut.result()
-            except Exception:
-                return
-            if auth and self.login is login:
-                self._stop_poll()
-                self.login = None
-                core.save_auth(auth)
-                self.connect_cloud(auth)
-                self.show("loading")
-                self.refresh()
-
-        self.pool.submit(login.poll).add_done_callback(lambda f: idle(done, f))
-        return True
-
-    def _draw_qr(self, area, cr, w, h):
-        m = self.qr_matrix
-        if not m:
-            return
-        n = len(m)
-        cell = min(w, h) // n
-        ox, oy = (w - cell * n) // 2, (h - cell * n) // 2
-        cr.set_source_rgb(0, 0, 0)
-        for y, row in enumerate(m):
-            for x, v in enumerate(row):
-                if v:
-                    cr.rectangle(ox + x * cell, oy + y * cell, cell, cell)
-        cr.fill()
-
-    def sign_out(self):
+    def unlink_tuya(self):
         cloud, self.cloud = self.cloud, None
         if cloud:
             self.pool.submit(cloud.sign_out)
         core.clear_auth()
-        self.devices, self.tiles, self.layout_key = {}, {}, None
-        self.title.set_subtitle("")
-        self.code_row.set_text("")
-        self.show_signin()
+        self.devices = {k: d for k, d in self.devices.items() if d.get("source") == "kasa"}
+        self.scenes = []
+        self.render()
+
+    def on_kasa_linked(self):
+        self.banner.set_revealed(False)
+        self._settings_changed()
 
     # ------------------------------------------------------------ devices
 
@@ -404,8 +342,8 @@ class HomeWindow(Adw.ApplicationWindow):
             try:
                 devices, scenes = fut.result()
             except core.SignedOut:
-                self.sign_out()
-                self.toast("Signed out — please connect again")
+                self.unlink_tuya()
+                self.toast("Smart Life sign-in expired — link it again in Settings")
                 return
             except Exception as e:
                 if self.devices:
@@ -432,9 +370,17 @@ class HomeWindow(Adw.ApplicationWindow):
                              for d in self.devices.values())))
 
     def render(self):
-        if getattr(self, "page", None) in ("setup", "signin", "qr"):
+        if self.page == "setup":
             return
+        self._settings_changed()
         if not self.devices:
+            linked = self.cloud is not None or (self.kasa and self.kasa.linked)
+            self.empty_page.set_title("No devices yet" if linked else "Link your accounts")
+            self.empty_page.set_description(
+                "Devices you add in the Smart Life or Kasa app show up here." if linked
+                else "Link your Smart Life (Tuya) or Kasa account in Settings "
+                     "to control your devices.")
+            self.empty_btn.set_visible(not linked)
             self.show("empty")
             self.update_title()
             return
@@ -446,24 +392,29 @@ class HomeWindow(Adw.ApplicationWindow):
             self._update_tiles(dev_id)
         self.show("devices")
         self.update_title()
+        self.apply_search()
 
     def _build_layout(self):
         while (child := self.content.get_first_child()):
             self.content.remove(child)
         self.tiles = {}
+        self.sections = []
 
         if self.scenes:
-            self.content.append(Gtk.Label(label="Scenes", xalign=0,
-                                          css_classes=["room-title"]))
+            title = Gtk.Label(label="Scenes", xalign=0, css_classes=["room-title"])
+            self.content.append(title)
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
                                column_spacing=8, row_spacing=8,
                                max_children_per_line=20)
+            items = []
             for s in sorted(self.scenes, key=lambda s: s["name"].lower()):
                 b = Gtk.Button(label=s["name"], css_classes=["pill"])
                 b.connect("clicked", lambda _b, s=s: self.run_scene(s))
                 flow.append(b)
+                items.append((b, f"{s['name']} scene".lower()))
             self._unfocus_children(flow)
             self.content.append(flow)
+            self.sections.append((title, flow, items))
 
         groups = {}
         for d in self.devices.values():
@@ -476,9 +427,12 @@ class HomeWindow(Adw.ApplicationWindow):
                                               r.lower()))
         show_titles = len(groups) > 1 or self.scenes
         for room in order:
+            title = None
             if show_titles:
-                self.content.append(Gtk.Label(label=room if len(groups) > 1 else "Devices",
-                                              xalign=0, css_classes=["room-title"]))
+                title = Gtk.Label(label=room if len(groups) > 1 else "Devices",
+                                  xalign=0, css_classes=["room-title"])
+                self.content.append(title)
+            items = []
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                                column_spacing=12, row_spacing=12,
                                min_children_per_line=2, max_children_per_line=6)
@@ -489,8 +443,28 @@ class HomeWindow(Adw.ApplicationWindow):
                     t = Tile(self, d["id"], code)
                     self.tiles.setdefault(d["id"], []).append(t)
                     flow.append(t)
+                    label = next((c["label"] for c in d["controls"] if c["code"] == code), "")
+                    items.append((t, " ".join([d["name"], label, room, d["kind"]]).lower()))
             self._unfocus_children(flow)
             self.content.append(flow)
+            self.sections.append((title, flow, items))
+
+    def apply_search(self):
+        words = self.search.get_text().lower().split()
+        any_match = False
+        for title, flow, items in self.sections:
+            shown = 0
+            for widget, text in items:
+                match = all(w in text for w in words)
+                widget.get_parent().set_visible(match)
+                shown += match
+            flow.set_visible(shown > 0)
+            if title is not None:
+                title.set_visible(shown > 0)
+            any_match = any_match or shown > 0
+        self.no_results.set_visible(bool(words) and not any_match)
+        self.no_results.set_description(
+            f"Nothing matches “{self.search.get_text().strip()}”" if words else "")
 
     @staticmethod
     def _unfocus_children(flow):
@@ -559,8 +533,8 @@ class HomeWindow(Adw.ApplicationWindow):
                 self._update_tiles(d["id"])
                 self.update_title()
                 if isinstance(e, core.SignedOut):
-                    self.sign_out()
-                    self.toast("Signed out — please connect again")
+                    self.unlink_tuya()
+                    self.toast("Smart Life sign-in expired — link it again in Settings")
                 else:
                     self.toast(f"Couldn't change {d['name']}: {e}")
 
@@ -673,48 +647,17 @@ class HomeWindow(Adw.ApplicationWindow):
 
     def on_kasa_login_needed(self, hosts):
         n = len(hosts)
-        self.banner.set_title(f"Found {n} Kasa device{'s' if n > 1 else ''} — "
-                              "sign in with your Kasa account to control "
-                              f"{'them' if n > 1 else 'it'}")
-        self.banner.set_revealed(True)
-
-    def kasa_login_dialog(self):
-        lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-        email = Adw.EntryRow(title="Email")
-        password = Adw.PasswordEntryRow(title="Password")
-        lst.append(email)
-        lst.append(password)
-        dlg = Adw.AlertDialog(
-            heading="Kasa Sign In",
-            body="Your Kasa (TP-Link) account. It's only used on your network to "
-                 "unlock the plug; Home keeps a key derived from it, not your password.",
-            extra_child=lst, default_response="signin", close_response="cancel")
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("signin", "Sign In")
-        dlg.set_response_appearance("signin", Adw.ResponseAppearance.SUGGESTED)
-        password.connect("entry-activated", lambda *_: dlg.response("signin"))
-
-        def on_response(_d, resp):
-            if resp != "signin":
-                return
-            fut = self.kasa.login(email.get_text(), password.get_text())
-            self.banner.set_button_label(None)
-
-            def done(f):
-                self.banner.set_button_label("Sign In")
-                try:
-                    n = f.result()
-                except Exception as e:
-                    self.toast(str(e))
-                    return
-                self.banner.set_revealed(False)
-                self.toast(f"Connected {n} Kasa device{'s' if n > 1 else ''}")
-
-            fut.add_done_callback(lambda f: idle(done, f))
-
-        dlg.connect("response", on_response)
-        dlg.present(self)
-        email.grab_focus()
+        if not n:
+            self.banner.set_revealed(False)
+        elif self.kasa and self.kasa.linked:
+            self.banner.set_title("Kasa didn't accept your saved login — link it again")
+            self.banner.set_revealed(True)
+        else:
+            self.banner.set_title(f"Found {n} Kasa device{'s' if n > 1 else ''} — "
+                                  "link your Kasa account to control "
+                                  f"{'them' if n > 1 else 'it'}")
+            self.banner.set_revealed(True)
+        self._settings_changed()
 
     def on_close(self, *_):
         if self.cloud:
@@ -734,13 +677,17 @@ class HomeApp(Adw.Application):
         Adw.Application.do_startup(self)
         Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(
             os.path.join(HERE, "icons"))
+        # The app icon ships next to the code, so it shows even before the
+        # icon theme cache knows about it.
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(HERE)
+        Gtk.Window.set_default_icon_name(core.ICON)
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         about = Gio.SimpleAction(name="about")
         about.connect("activate", lambda *_: Adw.AboutDialog(
-            application_name="Home", application_icon=core.APP_ID,
+            application_name="Home", application_icon=core.ICON,
             version=core.VERSION, developer_name="voidrlm",
             comments="Turn your Tuya and Smart Life devices on and off.",
             website="https://github.com/voidrlm/home",
