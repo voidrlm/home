@@ -63,8 +63,10 @@ network by itself and shows a banner when one needs the login.
 
 ## Features
 
-- **Tap a tile to switch it.** Lights that are on glow yellow, everything else turns blue. The
-  title shows how many things are on.
+- **Tap a tile, or its power button, to switch it.** Lights that are on glow yellow, everything
+  else turns blue. The title shows how many things are on.
+- **IR remotes get a power button too:** it sends Power, or alternates On and Off for remotes that
+  have separate keys.
 - **Rooms and scenes** from the Smart Life app. Scenes are one-tap buttons at the top.
 - **Multi-gang switches and power strips** get one tile per button or outlet.
 - **Right-click (or long-press) a light** for a brightness slider. **Curtains** get open / stop / close.

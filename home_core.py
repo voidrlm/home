@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
-VERSION = "1.0"
+VERSION = "1.1"
 ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")

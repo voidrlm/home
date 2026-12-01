@@ -24,7 +24,14 @@ CSS = """
 .tile.on.light { background-color: #f6d32d; color: rgba(0, 0, 0, 0.82); }
 .tile.on:hover { background-image: image(alpha(currentColor, 0.08)); }
 .tile.on .tile-state { opacity: 0.85; }
-.tile.offline { opacity: 0.5; }
+.tile-wrap.offline { opacity: 0.5; }
+.tile-power { min-width: 34px; min-height: 34px; padding: 0;
+              background-color: alpha(currentColor, 0.1); }
+.tile-power:hover { background-color: alpha(currentColor, 0.16); }
+.tile-power.on { background-color: @accent_fg_color; color: @accent_bg_color; }
+.tile-power.on.light { background-color: rgba(0, 0, 0, 0.78); color: #f6d32d; }
+.tile-power.on:hover { opacity: 0.9; }
+.tile-power:disabled { background-color: alpha(currentColor, 0.06); }
 .tile .tile-icon { opacity: 0.8; }
 .tile.on .tile-icon { opacity: 1; }
 .room-title { font-weight: 700; font-size: 1.1em; margin: 18px 4px 8px; }
@@ -44,10 +51,13 @@ def remote_label(key):
     return nice.get(key) or re.sub(r"(?<=[a-z])(?=[A-Z])", " ", key)
 
 
-class Tile(Gtk.Button):
+class Tile(Gtk.Overlay):
+    """A device card, with a round power button in its top-right corner."""
+
     def __init__(self, win, dev_id, code=None):
-        super().__init__(css_classes=["card", "tile"], hexpand=True)
+        super().__init__(css_classes=["tile-wrap"], hexpand=True)
         self.win, self.dev_id, self.code = win, dev_id, code
+        self.card = Gtk.Button(css_classes=["card", "tile"], hexpand=True)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.icon = Gtk.Image(pixel_size=26, halign=Gtk.Align.START,
                               css_classes=["tile-icon"], margin_bottom=14)
@@ -58,9 +68,18 @@ class Tile(Gtk.Button):
                                ellipsize=Pango.EllipsizeMode.END)
         for w in (self.icon, self.name, self.state):
             box.append(w)
-        self.set_child(box)
-        self.set_size_request(150, 110)
-        self.connect("clicked", lambda *_: win.on_tile_clicked(self))
+        self.card.set_child(box)
+        self.card.set_size_request(150, 110)
+        self.card.connect("clicked", lambda *_: win.on_tile_clicked(self))
+        self.set_child(self.card)
+
+        self.power = Gtk.Button(icon_name="system-shutdown-symbolic",
+                                css_classes=["circular", "tile-power"],
+                                halign=Gtk.Align.END, valign=Gtk.Align.START,
+                                margin_top=10, margin_end=10, visible=False)
+        self.power.connect("clicked", lambda *_: win.on_power_clicked(self))
+        self.add_overlay(self.power)
+
         press = Gtk.GestureClick(button=3)
         press.connect("pressed", lambda *_: win.on_tile_menu(self))
         self.add_controller(press)
@@ -93,10 +112,35 @@ class Tile(Gtk.Button):
                                         "IR hub" if d["kind"] == "hub" else
                                         "Tap to open" if d.get("curtain") else "")
         self.state.set_label(f"{sub} · {state}" if sub and state else sub or state)
-        for cls, want in (("on", on and d["online"]), ("offline", not d["online"]),
-                          ("light", is_light)):
+        live = on and d["online"]
+        for w in (self.card, self.power):
+            for cls, want in (("on", live), ("light", is_light)):
+                (w.add_css_class if want else w.remove_css_class)(cls)
+        for cls, want in (("offline", not d["online"]),):
             (self.add_css_class if want else self.remove_css_class)(cls)
-        self.set_tooltip_text(d["name"] + (f" — {sub}" if sub else ""))
+        self.card.set_tooltip_text(d["name"] + (f" — {sub}" if sub else ""))
+
+        key = power_key(d, self.win.ir_power.get(d["id"])) if not self.code else None
+        self.power.set_visible(bool(self.code or key))
+        self.power.set_sensitive(d["online"])
+        if self.code == "power_go":
+            tip = "Stop cleaning" if on else "Start cleaning"
+        elif self.code:
+            tip = "Turn off" if on else "Turn on"
+        else:
+            tip = {"PowerOn": "Turn on", "PowerOff": "Turn off"}.get(key, "Power")
+        self.power.set_tooltip_text(tip)
+
+
+def power_key(d, last=None):
+    """The IR key the power button sends. Remotes with separate On and Off
+    keys alternate, starting with On."""
+    keys = d.get("remote") or []
+    if "Power" in keys:
+        return "Power"
+    if "PowerOn" in keys and "PowerOff" in keys:
+        return "PowerOff" if last == "PowerOn" else "PowerOn"
+    return next((k for k in ("PowerOn", "PowerOff") if k in keys), None)
 
 
 class HomeWindow(Adw.ApplicationWindow):
@@ -111,6 +155,7 @@ class HomeWindow(Adw.ApplicationWindow):
         self.devices = {}       # id -> dict
         self.scenes = []
         self.tiles = {}         # id -> [Tile]
+        self.ir_power = {}      # remote id -> last PowerOn/PowerOff sent
         self.sections = []      # (title label | None, flowbox, [(child, search text)])
         self.layout_key = None
         self.page = None
@@ -512,6 +557,20 @@ class HomeWindow(Adw.ApplicationWindow):
             self.send(d, {tile.code: not bool(d["status"].get(tile.code))})
         elif d.get("curtain") or d.get("remote"):
             self.on_tile_menu(tile)
+
+    def on_power_clicked(self, tile):
+        d = self.devices.get(tile.dev_id)
+        if not d or not d["online"]:
+            return
+        if tile.code:
+            self.send(d, {tile.code: not bool(d["status"].get(tile.code))})
+            return
+        key = power_key(d, self.ir_power.get(d["id"]))
+        if key:
+            if key in ("PowerOn", "PowerOff"):
+                self.ir_power[d["id"]] = key
+            self.press(d, key)
+            self._update_tiles(d["id"])
 
     def send(self, d, values):
         kasa = d.get("source") == "kasa"
