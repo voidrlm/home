@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Home
+GenericName=Smart Home
+Comment=Turn your Tuya and Smart Life devices on and off
+Exec=home
+Icon=io.github.voidrlm.Home
+Terminal=false
+Categories=Utility;GTK;
+Keywords=tuya;smart life;smartlife;smart home;light;lights;plug;switch;fan;home;
+StartupNotify=true
