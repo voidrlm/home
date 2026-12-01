@@ -30,6 +30,46 @@ class LoginNeeded(Exception):
     pass
 
 
+# The Kasa account lives in the GNOME keyring (libsecret), so devices added
+# later can be unlocked without asking again.
+def _schema():
+    import gi
+    gi.require_version("Secret", "1")
+    from gi.repository import Secret
+    return Secret, Secret.Schema.new(
+        core.APP_ID + ".Kasa", Secret.SchemaFlags.NONE,
+        {"service": Secret.SchemaAttributeType.STRING})
+
+
+def load_account():
+    try:
+        Secret, schema = _schema()
+        raw = Secret.password_lookup_sync(schema, {"service": "kasa"}, None)
+        if raw:
+            import json
+            a = json.loads(raw)
+            return a["email"], a["password"]
+    except Exception:
+        pass
+    return None
+
+
+def save_account(email, password):
+    import json
+    Secret, schema = _schema()
+    Secret.password_store_sync(schema, {"service": "kasa"}, Secret.COLLECTION_DEFAULT,
+                               "Home: Kasa account",
+                               json.dumps({"email": email, "password": password}), None)
+
+
+def clear_account():
+    try:
+        Secret, schema = _schema()
+        Secret.password_clear_sync(schema, {"service": "kasa"}, None)
+    except Exception:
+        pass
+
+
 class Kasa:
     """`on_update(device_dict)` and `on_login_needed(hosts)` are called from
     the worker thread."""
@@ -40,6 +80,11 @@ class Kasa:
         self.saved = core._read_json(KASA_FILE, {}).get("devices", {})  # mac -> config dict
         self.devices = {}        # id -> kasa Device
         self.pending = {}        # host -> DeviceConfig needing a login
+        self.creds = None
+        self.email = None
+        account = load_account()
+        if account:
+            self._set_creds(*account)
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True,
                          name="kasa").start()
@@ -55,8 +100,21 @@ class Kasa:
     def poll(self):
         return self.submit(self._poll())
 
-    def login(self, email, password):
-        return self.submit(self._login(email, password))
+    def link(self, email, password):
+        """Check the account against a device that needs it, then keep it."""
+        return self.submit(self._link(email.strip(), password))
+
+    def unlink(self):
+        return self.submit(self._unlink())
+
+    @property
+    def linked(self):
+        return self.creds is not None
+
+    def _set_creds(self, email, password):
+        from kasa import Credentials
+        self.email = email
+        self.creds = Credentials(email, password) if email else None
 
     def set_many(self, dev_id, values):
         return self.submit(self._set(dev_id, values)).result(15)
@@ -96,7 +154,8 @@ class Kasa:
     async def _refresh(self):
         from kasa import AuthenticationError, Discover, DeviceConfig
         try:
-            found = await Discover.discover(discovery_timeout=DISCOVERY_TIMEOUT)
+            found = await Discover.discover(discovery_timeout=DISCOVERY_TIMEOUT,
+                                            credentials=self.creds)
         except Exception:
             found = {}
         by_host = {s["config"].get("host"): mac for mac, s in self.saved.items()}
@@ -105,7 +164,7 @@ class Kasa:
             mac = by_host.get(host)
             saved = self.saved.get(mac) if mac else None
             try:
-                if saved and saved["config"].get("credentials_hash"):
+                if saved and saved["config"].get("credentials_hash") and not self.creds:
                     dev = await self._connect(dataclasses.replace(
                         dev.config, credentials_hash=saved["config"]["credentials_hash"]))
                 else:
@@ -123,13 +182,14 @@ class Kasa:
             if mac in seen:
                 continue
             try:
-                dev = await asyncio.wait_for(
-                    self._connect(DeviceConfig.from_dict(s["config"])), 8)
+                cfg = DeviceConfig.from_dict(s["config"])
+                if self.creds and cfg.connection_type.encryption_type.value != "XOR":
+                    cfg = dataclasses.replace(cfg, credentials=self.creds)
+                dev = await asyncio.wait_for(self._connect(cfg), 8)
                 await self._adopt(dev)
             except Exception:
                 self.on_update(offline(mac, s.get("alias", "Kasa device")))
-        if self.pending:
-            self.on_login_needed(sorted(self.pending))
+        self.on_login_needed(sorted(self.pending))
 
     async def _poll(self):
         for key, dev in list(self.devices.items()):
@@ -139,14 +199,13 @@ class Kasa:
             except Exception:
                 self.on_update(offline(dev.mac, dev.alias or dev.model))
 
-    async def _login(self, email, password):
+    async def _link(self, email, password):
         from kasa import AuthenticationError, Credentials
-        creds = Credentials(email.strip(), password)
-        targets = dict(self.pending)
-        if not targets:
-            raise RuntimeError("No Kasa device is waiting for a login.")
-        ok = 0
-        for host, config in targets.items():
+        if not email or not password:
+            raise LoginNeeded("Enter your Kasa email and password.")
+        creds = Credentials(email, password)
+        # Verify against a device that needs it, if there is one right now.
+        for host, config in list(self.pending.items()):
             try:
                 dev = await self._connect(dataclasses.replace(
                     config, credentials=creds, credentials_hash=None))
@@ -154,8 +213,31 @@ class Kasa:
                 raise LoginNeeded("Kasa didn't accept that email and password.")
             self._remember(dev)
             await self._adopt(dev)
-            ok += 1
-        return ok
+        save_account(email, password)
+        self._set_creds(email, password)
+        await self._refresh()
+        return len(self.devices)
+
+    async def _unlink(self):
+        clear_account()
+        self._set_creds(None, None)
+        for key, dev in list(self.devices.items()):
+            try:
+                await dev.disconnect()
+            except Exception:
+                pass
+            self.on_update({"id": key, "removed": True})
+        for mac in list(self.saved):
+            if ("kasa:" + mac) not in self.devices:
+                self.on_update({"id": "kasa:" + mac, "removed": True})
+        self.devices.clear()
+        self.saved.clear()
+        self.pending.clear()
+        try:
+            KASA_FILE.unlink()
+        except FileNotFoundError:
+            pass
+        await self._refresh()
 
     async def _set(self, dev_id, values):
         dev = self.devices.get(dev_id)

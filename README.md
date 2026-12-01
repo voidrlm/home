@@ -1,13 +1,114 @@
+<div align="center">
+
+<img src="io.github.voidrlm.Home.svg" width="112" alt="Home icon">
+
 # Home
 
-A simple GTK4 app to turn your Tuya / Smart Life devices on and off.
+**Turn your smart plugs, lights and switches on and off from GNOME.**
 
-- Sign in by scanning a QR code with the Smart Life (or Tuya Smart) app. No Tuya developer account needed.
-- Devices grouped by room; tap a tile to switch it. Multi-gang switches get one tile per gang.
-- Right-click (or long-press) a light for brightness; curtains get open/stop/close.
-- Tap-to-Run scenes appear as buttons at the top.
-- Changes made elsewhere (wall switch, phone) show up live.
+Works with **Tuya / Smart Life** devices (thousands of brands sold under their own names) and
+**TP-Link Kasa** devices, side by side in one window, grouped by room.
 
-Runs `~/.local/bin/home`. On first start it sets up a small runtime with Tuya's official
-`tuya-device-sharing-sdk` in `~/.local/share/home/runtime`. Your sign-in token is kept in
-`~/.config/home/auth.json` (readable only by you).
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![GTK 4 + libadwaita](https://img.shields.io/badge/GTK%204-libadwaita-4a86cf)
+![Linux](https://img.shields.io/badge/platform-Linux-informational)
+[![Latest release](https://img.shields.io/github/v/release/voidrlm/home)](https://github.com/voidrlm/home/releases)
+
+[Install](#install) · [Link your accounts](#link-your-accounts) · [Features](#features) · [Privacy](#privacy) · [FAQ](#faq)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/devices.png">
+  <img src="screenshots/devices-light.png" alt="Home showing scenes and device tiles grouped into Living Room, Bedroom and Kitchen, with lights that are on glowing yellow" width="860">
+</picture>
+
+</div>
+
+## Install
+
+Paste this into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/voidrlm/home/main/install.sh | bash
+```
+
+Home appears in your app grid. The installer:
+
+- installs the few system packages it needs (it asks for your password once),
+- puts the app in `~/.local/opt/home`, adds a launcher, and sets up the Tuya and Kasa
+  libraries in a private folder. Nothing is installed system-wide,
+- can be run again at any time to update to the latest release.
+
+**Runs on:** Fedora 41+, Ubuntu 24.10+, Arch Linux and other distributions with libadwaita 1.6 or newer.
+
+To remove it: `curl -fsSL https://raw.githubusercontent.com/voidrlm/home/main/install.sh | bash -s -- --uninstall`
+
+## Link your accounts
+
+Open the menu → **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) and link one or both:
+
+<img src="screenshots/settings.png" alt="Settings with a Tuya / Smart Life account and a Kasa account, each with a Link or Unlink button" width="640">
+
+**Tuya / Smart Life:** no developer account needed.
+
+1. In the Smart Life (or Tuya Smart) app, go to **Me → Settings → Account and Security → User Code**.
+2. Type that code into Home and press **Continue**.
+3. Scan the QR code Home shows with the scan icon at the top right of the app's Home tab, and confirm.
+
+Your rooms and Tap-to-Run scenes come along automatically. The confirmation screen on your phone
+may say *Home Assistant*: Home uses the same official Tuya sign-in that Home Assistant does.
+
+**Kasa:** enter the email and password of your TP-Link Kasa account. Newer Kasa firmware only
+accepts commands after this; older devices work without it. Home finds Kasa devices on your
+network by itself and shows a banner when one needs the login.
+
+## Features
+
+- **Tap a tile to switch it.** Lights that are on glow yellow, everything else turns blue. The
+  title shows how many things are on.
+- **Rooms and scenes** from the Smart Life app. Scenes are one-tap buttons at the top.
+- **Multi-gang switches and power strips** get one tile per button or outlet.
+- **Right-click (or long-press) a light** for a brightness slider. **Curtains** get open / stop / close.
+- **IR remotes** from a Tuya IR blaster open a button pad (power, volume, channels, …).
+- **Robot vacuums:** tap to clean, right-click to send it back to the dock.
+- **Sensors** show their reading, such as temperature, humidity, door open/closed, or low battery.
+- **Live:** changes made from a wall switch or your phone show up right away.
+- **Search** (<kbd>Ctrl</kbd>+<kbd>F</kbd>, or just start typing) filters by device, room or type.
+
+<img src="screenshots/search.png" alt="Searching for 'lamp' shows only the Floor Lamp and Bedside Lamp tiles" width="640">
+
+| Shortcut | Action |
+|---|---|
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> / <kbd>F5</kbd> | Refresh |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> | Close |
+
+## Privacy
+
+- **Tuya:** Home talks to Tuya's cloud with Tuya's official
+  [device-sharing SDK](https://github.com/tuya/tuya-device-sharing-sdk). The sign-in token is kept in
+  `~/.config/home/auth.json`, readable only by you. **Unlink** in Settings revokes it.
+- **Kasa:** everything stays on your local network through
+  [python-kasa](https://github.com/python-kasa/python-kasa). Your Kasa login is stored in the GNOME
+  keyring, never in a plain file.
+- No analytics, no accounts of its own, no servers of its own.
+
+## FAQ
+
+**A device says Offline.** That comes from Tuya itself. Check that the device has power and Wi-Fi,
+and that it shows online in the Smart Life app. Devices behind an offline hub (for example IR
+remotes behind an IR blaster) go offline with the hub. Bluetooth-only devices are always offline here.
+
+**My Kasa device doesn't appear.** It has to be on the same network as your computer. Press
+refresh. If a banner asks for your Kasa account, link it in Settings.
+
+**My device has more controls than on/off.** Home is deliberately simple: on/off, brightness,
+curtains, IR buttons and scenes. Use a scene from the Smart Life app for anything fancier, and it
+shows up in Home as a button.
+
+**Where are things stored?** Accounts in `~/.config/home` and the keyring; the Tuya and Kasa
+libraries in `~/.local/share/home/runtime`.
+
+## License
+
+[MIT](LICENSE)

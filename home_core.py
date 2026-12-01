@@ -18,6 +18,7 @@ from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
 VERSION = "1.0"
+ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 _xdg_data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -86,6 +87,7 @@ def runtime_ready():
         import tuya_sharing  # noqa: F401
         import cryptography  # noqa: F401
         import qrcode  # noqa: F401
+        import kasa  # noqa: F401
         return True
     except ImportError:
         return False
