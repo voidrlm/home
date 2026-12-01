@@ -122,6 +122,10 @@ ICONS = {
     "sensor": "home-sensor-symbolic",
     "camera": "camera-web-symbolic",
     "tv": "tv-symbolic",
+    "speaker": "audio-speakers-symbolic",
+    "remote": "home-remote-symbolic",
+    "hub": "home-remote-symbolic",
+    "vacuum": "home-vacuum-symbolic",
     "other": "home-device-symbolic",
 }
 
@@ -137,12 +141,24 @@ CATEGORY_KIND = {
                      "hps", "ldcg", "pm2.5", "zd", "sos", "cobj", "jwbj"], "sensor"),
     **dict.fromkeys(["sp", "dghsxj"], "camera"),
     **dict.fromkeys(["infrared_tv", "tv", "hjjcy"], "tv"),
+    **dict.fromkeys(["sd", "sdj"], "vacuum"),
+    **dict.fromkeys(["wnykq", "wsdykq"], "hub"),
 }
 
 # Main power switches first, then gangs, USB ports and extra lights.
-_PRIMARY = ["switch_led", "switch", "power", "fan_switch", "switch_fan"]
+_PRIMARY = ["switch_led", "switch", "power", "power_go", "fan_switch", "switch_fan"]
+
+# IR remotes (sub-devices of an IR blaster): kind by category suffix, and
+# the order their buttons are shown in.
+_IR_KIND = {"fan": "fan", "tv": "tv", "stb": "tv", "box": "tv", "projector": "tv",
+            "amplifier": "speaker", "speaker": "speaker", "ac": "climate",
+            "light": "light", "heater": "climate", "humidifier": "climate"}
+_IR_ORDER = ["Power", "PowerOn", "PowerOff", "Up", "Down", "Left", "Right", "OK",
+             "Back", "Home", "Menu", "Volume+", "Volume-", "Mute", "Channel+",
+             "Channel-", "Play", "Pause", "Previous", "Next", "Speed", "Swing",
+             "Mode", "Timing", "NegativeIon"]
 _SWITCH_RE = re.compile(r"^(switch(_\d+|_usb\d*|_led_?\d*|_fan|_night_light|_backlight)?"
-                        r"|fan_switch|power|light|start)$")
+                        r"|fan_switch|power|power_go|light|start)$")
 _SKIP = {"switch_backlight", "switch_night_light", "start"}
 
 
@@ -154,7 +170,8 @@ def _label(code):
     if m:
         return f"USB {m.group(1)}".strip()
     return {"switch_led": "Light", "light": "Light", "fan_switch": "Fan",
-            "switch_fan": "Fan", "switch": "Power", "power": "Power"}.get(code, code)
+            "switch_fan": "Fan", "switch": "Power", "power": "Power",
+            "power_go": "Clean"}.get(code, code)
 
 
 def _sort_key(code):
@@ -212,6 +229,20 @@ def describe(dev, room=None, home=None):
             curtain = {"code": "control", "range": rng}
             kind = "curtain"
 
+    remote = []
+    if category.startswith("infrared_"):
+        kind = _IR_KIND.get(category[len("infrared_"):], "remote")
+        remote = [c for c, f in functions.items()
+                  if str(getattr(f, "type", "")).lower() == "string"]
+        remote.sort(key=lambda c: (_IR_ORDER.index(c) if c in _IR_ORDER else
+                                   200 + int(c) if c.isdigit() else 100, c))
+
+    actions = []
+    if kind == "vacuum":
+        rng = _values(functions.get("mode")).get("range", []) if "mode" in functions else []
+        if "chargego" in rng:
+            actions.append({"label": "Return to Dock", "values": {"mode": "chargego"}})
+
     scales = {code: int(_values(spec).get("scale", 0))
               for code, spec in (getattr(dev, "status_range", {}) or {}).items()}
 
@@ -227,6 +258,8 @@ def describe(dev, room=None, home=None):
         "controls": controls,
         "bright": bright,
         "curtain": curtain,
+        "remote": remote,
+        "actions": actions,
         "scales": scales,
         "status": {k: v for k, v in status.items()
                    if isinstance(v, (bool, int, float, str))},
