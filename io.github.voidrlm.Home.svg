@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="face" x1="0" y1="8" x2="0" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5bd6c0"/>
+      <stop offset="0.5" stop-color="#26a89a"/>
+      <stop offset="1" stop-color="#17807e"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1="64" x2="0" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#136b6b"/>
+      <stop offset="1" stop-color="#0d5052"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="64" cy="20" r="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="64" cy="74" r="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff3a6"/>
+      <stop offset="1" stop-color="#f6c62d"/>
+    </radialGradient>
+  </defs>
+  <circle cx="64" cy="66" r="56" fill="url(#lip)"/>
+  <circle cx="64" cy="61" r="56" fill="url(#face)"/>
+  <circle cx="64" cy="61" r="56" fill="url(#shine)"/>
+  <!-- glyph shadow -->
+  <path transform="translate(0 3)" fill="#0b4a4b" fill-opacity="0.3"
+        d="M64 26 L100 56 Q103 58.5 100 61 L96 61 L96 92 Q96 97 91 97 L37 97 Q32 97 32 92 L32 61 L28 61 Q25 58.5 28 56 Z"/>
+  <!-- house -->
+  <path fill="#ffffff"
+        d="M64 26 L100 56 Q103 58.5 100 61 L96 61 L96 92 Q96 97 91 97 L37 97 Q32 97 32 92 L32 61 L28 61 Q25 58.5 28 56 Z"/>
+  <!-- lit bulb inside -->
+  <circle cx="64" cy="70" r="13" fill="url(#glow)"/>
+  <rect x="58" y="81" width="12" height="7" rx="2.5" fill="#26a89a"/>
+</svg>
