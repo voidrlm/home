@@ -1,4 +1,4 @@
-"""Home: turn Tuya / Smart Life devices on and off."""
+"""Home: turn smart plugs, lights and switches on and off, across brands."""
 
 import os
 import sys
@@ -11,10 +11,15 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 import home_core as core  # noqa: E402
+import brands  # noqa: E402
 import home_kasa  # noqa: E402
 import home_settings  # noqa: E402
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def is_tuya(d):
+    return d.get("source") in (None, "tuya")
 
 CSS = """
 .tile { padding: 14px 14px 12px; border-radius: 18px; }
@@ -151,6 +156,10 @@ class HomeWindow(Adw.ApplicationWindow):
         self.pool = ThreadPoolExecutor(4)
         self.cloud = None
         self.kasa = None
+        self.brands = {}        # brand id -> Brand
+        self.brand_busy = set()
+        self.brand_due = {}     # brand id -> monotonic time of next refresh
+        self.brand_pool = ThreadPoolExecutor(8)
         self.settings = None
         self.devices = {}       # id -> dict
         self.scenes = []
@@ -227,7 +236,7 @@ class HomeWindow(Adw.ApplicationWindow):
         self.setup_btn.connect("clicked", lambda *_: self.install_runtime())
         self.setup_page = Adw.StatusPage(
             icon_name=core.ICON, title="One-time setup",
-            description="Home needs the Tuya and Kasa libraries (about 20 MB).",
+            description="Home needs its device libraries (about 60 MB).",
             child=self.setup_btn)
         self._page("setup", self.setup_page)
 
@@ -280,7 +289,15 @@ class HomeWindow(Adw.ApplicationWindow):
                 on_login_needed=lambda hosts: idle(self.on_kasa_login_needed, hosts))
             self.kasa.refresh()
             GLib.timeout_add_seconds(15, self._kasa_poll)
+        for bid in brands.linked_ids():
+            cfg = brands.load_config(bid)
+            if cfg is not None and brands.BY_ID[bid].available():
+                self._start_brand(bid, cfg)
+        GLib.timeout_add_seconds(5, self._brand_poll)
         auth = core.load_auth()
+        cached = core.load_cache().get("brands", [])
+        if cached:
+            self.devices.update({d["id"]: d for d in cached if d.get("source") in self.brands})
         if auth:
             self.connect_cloud(auth)
             cache = core.load_cache()
@@ -289,6 +306,8 @@ class HomeWindow(Adw.ApplicationWindow):
             else:
                 self.show("loading")
             self.refresh()
+        elif self.brands and not self.devices:
+            self.show("loading")
         else:
             self.render()
 
@@ -351,7 +370,7 @@ class HomeWindow(Adw.ApplicationWindow):
         if cloud:
             self.pool.submit(cloud.sign_out)
         core.clear_auth()
-        self.devices = {k: d for k, d in self.devices.items() if d.get("source") == "kasa"}
+        self.devices = {k: d for k, d in self.devices.items() if not is_tuya(d)}
         self.scenes = []
         self.render()
 
@@ -361,9 +380,81 @@ class HomeWindow(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------ devices
 
+    # ------------------------------------------------------------ other brands
+
+    def _start_brand(self, bid, cfg):
+        b = brands.BY_ID[bid](cfg, on_update=lambda d: idle(self.on_device_update, d))
+        self.brands[bid] = b
+        self.refresh_brand(bid)
+
+    def link_brand(self, bid, cfg):
+        old = self.brands.pop(bid, None)
+        if old:
+            self.brand_pool.submit(old.close)
+        self._start_brand(bid, cfg)
+        self._settings_changed()
+
+    def unlink_brand(self, bid):
+        b = self.brands.pop(bid, None)
+        brands.forget(bid)
+        if b:
+            self.brand_pool.submit(b.close)
+        self.devices = {k: d for k, d in self.devices.items() if d.get("source") != bid}
+        self._save_brand_cache()
+        self.render()
+
+    def refresh_brand(self, bid, manual=False):
+        b = self.brands.get(bid)
+        if b is None or bid in self.brand_busy:
+            return
+        self.brand_busy.add(bid)
+        self.brand_due[bid] = GLib.get_monotonic_time() / 1e6 + b.poll
+
+        def done(fut):
+            self.brand_busy.discard(bid)
+            if self.brands.get(bid) is not b:
+                return
+            try:
+                devices = fut.result()
+            except Exception as e:
+                for d in self.devices.values():
+                    if d.get("source") == bid:
+                        d["online"] = False
+                if manual or not any(d.get("source") == bid for d in self.devices.values()):
+                    self.toast(f"{b.name}: {brands.friendly(e, b.name)}")
+                self.render()
+                return
+            for d in devices:
+                old = self.devices.get(d["id"])
+                if old is not None:
+                    d["room"] = d["room"] or old.get("room")
+            self.devices = {k: d for k, d in self.devices.items() if d.get("source") != bid}
+            self.devices.update({d["id"]: d for d in devices})
+            self._save_brand_cache()
+            self.render()
+
+        self.brand_pool.submit(b.load).add_done_callback(lambda f: idle(done, f))
+
+    def _save_brand_cache(self):
+        cache = core.load_cache()
+        cache["brands"] = [d for d in self.devices.values() if d.get("source") in self.brands]
+        core.save_cache(cache.get("devices", []), cache.get("scenes", []),
+                        brands=cache["brands"])
+
+    def _brand_poll(self):
+        if not (self.get_visible() and self.page == "devices"):
+            return True
+        now = GLib.get_monotonic_time() / 1e6
+        for bid in list(self.brands):
+            if now >= self.brand_due.get(bid, 0):
+                self.refresh_brand(bid)
+        return True
+
     def refresh(self):
         if self.kasa:
             self.kasa.refresh()
+        for bid in list(self.brands):
+            self.refresh_brand(bid, manual=True)
         if not self.cloud:
             return
         cloud = self.cloud
@@ -402,8 +493,8 @@ class HomeWindow(Adw.ApplicationWindow):
         self.pool.submit(work).add_done_callback(lambda f: idle(done, f))
 
     def set_devices(self, devices, scenes):
-        kept = {k: d for k, d in self.devices.items() if d.get("source") == "kasa"}
-        self.devices = {d["id"]: d for d in devices if d.get("source") != "kasa"}
+        kept = {k: d for k, d in self.devices.items() if not is_tuya(d)}
+        self.devices = {d["id"]: d for d in devices if is_tuya(d)}
         self.devices.update(kept)
         self.scenes = scenes
         self.render()
@@ -419,12 +510,16 @@ class HomeWindow(Adw.ApplicationWindow):
             return
         self._settings_changed()
         if not self.devices:
-            linked = self.cloud is not None or (self.kasa and self.kasa.linked)
+            linked = (self.cloud is not None or (self.kasa and self.kasa.linked)
+                      or bool(self.brands))
+            if self.brand_busy:
+                self.show("loading")
+                return
             self.empty_page.set_title("No devices yet" if linked else "Link your accounts")
             self.empty_page.set_description(
-                "Devices you add in the Smart Life or Kasa app show up here." if linked
-                else "Link your Smart Life (Tuya) or Kasa account in Settings "
-                     "to control your devices.")
+                "Devices from your linked accounts show up here." if linked
+                else "Link Smart Life, Kasa, Hue, Home Assistant or one of 20 other "
+                     "brands in Settings to control your devices.")
             self.empty_btn.set_visible(not linked)
             self.show("empty")
             self.update_title()
@@ -573,8 +668,7 @@ class HomeWindow(Adw.ApplicationWindow):
             self._update_tiles(d["id"])
 
     def send(self, d, values):
-        kasa = d.get("source") == "kasa"
-        target = self.kasa if kasa else self.cloud
+        target = self._target(d)
         if not target:
             return
         before = {c: d["status"].get(c) for c in values}
@@ -666,11 +760,21 @@ class HomeWindow(Adw.ApplicationWindow):
         pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
         pop.popup()
 
+    def _target(self, d):
+        src = d.get("source")
+        if src == "kasa":
+            return self.kasa
+        if src in self.brands:
+            return self.brands[src]
+        return self.cloud if is_tuya(d) else None
+
     def press(self, d, key):
         """IR remote button: stateless, so no optimistic update."""
-        if not self.cloud:
+        target = self._target(d)
+        if target is None:
             return
-        cloud = self.cloud
+        send = (target.press_key if isinstance(target, brands.Brand)
+                else lambda i, k: target.set(i, k, k))
 
         def done(fut):
             try:
@@ -678,7 +782,7 @@ class HomeWindow(Adw.ApplicationWindow):
             except Exception as e:
                 self.toast(f"Couldn't send {remote_label(key)}: {e}")
 
-        self.pool.submit(cloud.set, d["id"], key, key).add_done_callback(
+        self.pool.submit(send, d["id"], key).add_done_callback(
             lambda f: idle(done, f))
 
     def run_scene(self, s):
@@ -721,6 +825,8 @@ class HomeWindow(Adw.ApplicationWindow):
     def on_close(self, *_):
         if self.cloud:
             self.cloud.stop()
+        for b in self.brands.values():
+            self.brand_pool.submit(b.close)
         return False
 
 
@@ -748,7 +854,7 @@ class HomeApp(Adw.Application):
         about.connect("activate", lambda *_: Adw.AboutDialog(
             application_name="Home", application_icon=core.ICON,
             version=core.VERSION, developer_name="voidrlm",
-            comments="Turn your Tuya and Smart Life devices on and off.",
+            comments="Turn your smart plugs, lights and switches on and off.",
             website="https://github.com/voidrlm/home",
             license_type=Gtk.License.MIT_X11).present(self.window))
         self.add_action(about)
