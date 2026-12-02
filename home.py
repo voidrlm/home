@@ -38,6 +38,11 @@ CSS = """
 .room-head.drop-here .room-title { color: @accent_color; }
 .room-count { font-size: 0.9em; opacity: 0.55; font-feature-settings: "tnum"; }
 .room-off { font-size: 0.9em; padding: 2px 10px; min-height: 26px; }
+.room-head .group-icon { opacity: 0.55; }
+.group-empty { padding: 28px; border-radius: 20px; opacity: 0.6;
+               border: 2px dashed alpha(currentColor, 0.18); }
+.group-empty.drop-here { opacity: 1; border-color: @accent_color; color: @accent_color;
+                         background-color: alpha(@accent_bg_color, 0.08); }
 .tile .tile-state { font-size: 0.9em; opacity: 0.65; }
 .tile.on { background-color: @accent_bg_color; color: @accent_fg_color; }
 .tile.on.light { background-color: #f6d32d; color: rgba(0, 0, 0, 0.82); }
@@ -171,6 +176,13 @@ def card_key(dev_id, code):
     return f"{dev_id}#{code or ''}"
 
 
+GROUP = "group:"
+
+
+def is_group_key(room):
+    return isinstance(room, str) and room.startswith(GROUP)
+
+
 def room_of(d):
     room = d["room"] or "Other"
     return f"{d['home']} · {room}" if d.get("home") else room
@@ -222,9 +234,14 @@ class HomeWindow(Adw.ApplicationWindow):
                                       action_name="win.refresh")
         header.pack_start(self.refresh_btn)
         menu = Gio.Menu()
-        menu.append("Reset Card Order", "win.reset-layout")
-        menu.append("Settings", "win.settings")
-        menu.append("About Home", "app.about")
+        arrange = Gio.Menu()
+        arrange.append("New Group…", "win.new-group")
+        arrange.append("Reset Card Order", "win.reset-layout")
+        menu.append_section(None, arrange)
+        rest = Gio.Menu()
+        rest.append("Settings", "win.settings")
+        rest.append("About Home", "app.about")
+        menu.append_section(None, rest)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Menu", primary=True))
         self.search_btn = Gtk.ToggleButton(icon_name="system-search-symbolic",
@@ -263,6 +280,16 @@ class HomeWindow(Adw.ApplicationWindow):
         reset = Gio.SimpleAction(name="reset-layout")
         reset.connect("activate", lambda *_: self.reset_layout())
         self.add_action(reset)
+        new_group = Gio.SimpleAction(name="new-group")
+        new_group.connect("activate", lambda *_: self.ask_group_name())
+        self.add_action(new_group)
+        for name, fn in (("rename-group", lambda g: self.ask_group_name(g)),
+                         ("delete-group", self.delete_group),
+                         ("group-toggle", self.group_toggle)):
+            a = Gio.SimpleAction(name=name, parameter_type=GLib.VariantType("s"))
+            a.connect("activate", lambda _a, v, f=fn: f(v.get_string()))
+            self.add_action(a)
+        app.set_accels_for_action("win.new-group", ["<Ctrl>n"])
         self._sync_reset()
         app.set_accels_for_action("win.refresh", ["<Ctrl>r", "F5"])
         app.set_accels_for_action("win.settings", ["<Ctrl>comma"])
@@ -584,17 +611,27 @@ class HomeWindow(Adw.ApplicationWindow):
 
     def _room_head(self, title, room=None):
         head = Gtk.Box(spacing=8, css_classes=["room-head"])
+        is_group = is_group_key(room)
+        if is_group:
+            head.append(Gtk.Image(icon_name="view-grid-symbolic", css_classes=["group-icon"]))
         head.append(Gtk.Label(label=title, xalign=0, css_classes=["room-title"],
                               ellipsize=Pango.EllipsizeMode.END))
         if room is not None:
             count = Gtk.Label(css_classes=["room-count"], hexpand=True, xalign=0)
             off = Gtk.Button(label="Turn Off", css_classes=["flat", "pill", "room-off"],
-                             valign=Gtk.Align.CENTER, visible=False,
-                             tooltip_text=f"Turn off everything in {title}")
-            off.connect("clicked", lambda *_: self.room_off(room))
+                             valign=Gtk.Align.CENTER, visible=False)
+            off.connect("clicked", lambda *_: self.group_toggle(room))
             head.append(count)
             head.append(off)
-            self.room_heads[room] = (count, off)
+            if is_group:
+                menu = Gio.Menu()
+                menu.append("Rename…", f"win.rename-group('{room}')")
+                menu.append("Delete Group", f"win.delete-group('{room}')")
+                head.append(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
+                                           css_classes=["flat", "circular"],
+                                           valign=Gtk.Align.CENTER,
+                                           tooltip_text="Group options"))
+            self.room_heads[room] = (count, off, title)
             self.drop_target(head, lambda key: self.move_card(key, room))
         return head
 
@@ -625,23 +662,38 @@ class HomeWindow(Adw.ApplicationWindow):
         # Each card goes to the room it was dragged to, else its own room;
         # inside a room, dragged order first, then online and named order.
         moved, order = self.layout["moved"], self.layout["order"]
-        native, groups = {}, {}
+        user_groups = {g["id"]: g["name"] for g in self.layout["groups"]}
+        native, groups = {}, {gid: [] for gid in user_groups}
         for d in sorted(self.devices.values(), key=lambda d: (
                 not d["online"], not (d["controls"] or d.get("remote")), d["name"].lower())):
             home_room = room_of(d)
             native[home_room] = min(native.get(home_room, 999), d.get("room_order", 999))
             for code in [c["code"] for c in d["controls"]] or [None]:
                 key = card_key(d["id"], code)
-                groups.setdefault(moved.get(key, home_room), []).append((key, d, code))
-        rooms = sorted(groups, key=lambda r: (r == "Other", native.get(r, 999), r.lower()))
-        show_titles = len(groups) > 1 or self.scenes
-        for room in rooms:
+                place = moved.get(key, home_room)
+                if is_group_key(place) and place not in user_groups:
+                    place = home_room      # its group was deleted
+                groups.setdefault(place, []).append((key, d, code))
+        real = sorted((r for r in groups if r not in user_groups),
+                      key=lambda r: (r == "Other", native.get(r, 999), r.lower()))
+        show_titles = len(real) > 1 or self.scenes or user_groups
+        for room in [*user_groups, *real]:
             saved = {k: i for i, k in enumerate(order.get(room, []))}
             cards = sorted(groups[room], key=lambda c: saved.get(c[0], len(saved)))
+            name = user_groups.get(room) or (room if len(real) > 1 or user_groups
+                                             else "Devices")
             title = None
             if show_titles:
-                title = self._room_head(room if len(groups) > 1 else "Devices", room)
+                title = self._room_head(name, room)
                 self.content.append(title)
+            if not cards:
+                # An empty group: somewhere to drop the first card.
+                hint = Gtk.Label(label="Drag cards here", css_classes=["group-empty"])
+                self.drop_target(hint, lambda key, room=room: self.move_card(key, room))
+                self.rooms[room] = []
+                self.content.append(hint)
+                self.sections.append((title, hint, [(None, name.lower())]))
+                continue
             items = []
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                                column_spacing=12, row_spacing=12, css_classes=["room-flow"],
@@ -652,7 +704,7 @@ class HomeWindow(Adw.ApplicationWindow):
                 self.tiles.setdefault(d["id"], []).append(t)
                 flow.append(t)
                 label = next((c["label"] for c in d["controls"] if c["code"] == code), "")
-                items.append((t, " ".join([d["name"], label, room, d["kind"]]).lower()))
+                items.append((t, " ".join([d["name"], label, name, d["kind"]]).lower()))
             self.rooms[room] = [c[0] for c in cards]
             self._unfocus_children(flow)
             self.content.append(flow)
@@ -701,41 +753,118 @@ class HomeWindow(Adw.ApplicationWindow):
         order = dict(self.layout["order"])
         order[src] = rooms[src]
         order[room] = dest
-        self.layout = {"order": {r: k for r, k in order.items() if k}, "moved": moved}
+        self._save_layout(order, moved)
+        self.toast_moved(key, room, src)
+
+    def _save_layout(self, order=None, moved=None, groups=None):
+        self.layout = {
+            "order": {r: k for r, k in (self.layout["order"] if order is None
+                                        else order).items() if k},
+            "moved": self.layout["moved"] if moved is None else moved,
+            "groups": self.layout["groups"] if groups is None else groups}
         core.save_layout(self.layout)
         self._sync_reset()
         self.layout_key = None
         self.render()
 
+    def toast_moved(self, key, room, src):
+        if room == src or not is_group_key(room):
+            return
+        d = self.devices.get(key.rsplit("#", 1)[0])
+        name = next((g["name"] for g in self.layout["groups"] if g["id"] == room), "")
+        if d and name:
+            self.toast(f"Added {d['name']} to {name}")
+
     def reset_layout(self):
-        self.layout = {"order": {}, "moved": {}}
-        core.save_layout(None)
+        """Back to each room's own order. Groups stay, empty."""
+        self._save_layout({}, {})
+        if not self.layout["groups"]:
+            core.save_layout(None)
         self._sync_reset()
         self.layout_key = None
         self.render()
+
+    # ------------------------------------------------------------ groups
+
+    def ask_group_name(self, gid=None):
+        if self.page != "devices":
+            return
+        old = next((g["name"] for g in self.layout["groups"] if g["id"] == gid), "")
+        entry = Gtk.Entry(text=old, activates_default=True,
+                          placeholder_text="Desk, Bedtime, Outside…")
+        dialog = Adw.AlertDialog(
+            heading="Rename Group" if gid else "New Group",
+            body="" if gid else "Drag cards into it to switch them together.",
+            extra_child=entry, default_response="ok", close_response="cancel")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("ok", "Rename" if gid else "Create")
+        dialog.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        entry.connect("changed", lambda e: dialog.set_response_enabled(
+            "ok", bool(e.get_text().strip())))
+        dialog.set_response_enabled("ok", bool(old))
+
+        def done(_d, response):
+            name = entry.get_text().strip()
+            if response != "ok" or not name:
+                return
+            groups = [dict(g) for g in self.layout["groups"]]
+            if gid:
+                for g in groups:
+                    if g["id"] == gid:
+                        g["name"] = name
+            else:
+                import uuid
+                groups.insert(0, {"id": GROUP + uuid.uuid4().hex[:8], "name": name})
+            self._save_layout(groups=groups)
+            self.layout_key = None
+            self.render()
+        dialog.connect("response", done)
+        dialog.present(self)
+        idle(entry.grab_focus)
+
+    def delete_group(self, gid):
+        """Cards in it go back to their own rooms."""
+        groups = [g for g in self.layout["groups"] if g["id"] != gid]
+        moved = {k: r for k, r in self.layout["moved"].items() if r != gid}
+        order = {r: k for r, k in self.layout["order"].items() if r != gid}
+        self._save_layout(order, moved, groups)
+        self._sync_reset()
+        self.layout_key = None
+        self.render()
+
+    def group_toggle(self, room):
+        """Turn everything off if anything is on; groups also turn on."""
+        on = list(self._cards(room, True))
+        if on:
+            for d, code in on:
+                self.send(d, {code: False})
+        elif is_group_key(room):
+            for d, code in list(self._cards(room, False)):
+                self.send(d, {code: True})
 
     def _sync_reset(self):
         a = self.lookup_action("reset-layout")
         if a:
             a.set_enabled(bool(self.layout["order"] or self.layout["moved"]))
 
-    def _on_cards(self, room):
-        """(device, code) for each card in `room` that is on."""
+    def _cards(self, room, on):
+        """(device, code) for each switchable card in `room` that is on / off."""
         for key in self.rooms.get(room, []):
             dev_id, code = key.rsplit("#", 1)
             d = self.devices.get(dev_id)
-            if d and code and code != "power_go" and d["online"] and d["status"].get(code):
+            if (d and code and code != "power_go" and d["online"]
+                    and bool(d["status"].get(code)) == on):
                 yield d, code
 
-    def room_off(self, room):
-        for d, code in list(self._on_cards(room)):
-            self.send(d, {code: False})
-
     def _update_rooms(self):
-        for room, (count, off) in self.room_heads.items():
-            n = sum(1 for _ in self._on_cards(room))
+        for room, (count, btn, title) in self.room_heads.items():
+            n = sum(1 for _ in self._cards(room, True))
+            can_on = not n and is_group_key(room) and any(self._cards(room, False))
             count.set_label(f"{n} on" if n else "")
-            off.set_visible(n > 0)
+            verb = "off" if n else "on"
+            btn.set_label(f"Turn {verb.title()}")
+            btn.set_tooltip_text(f"Turn {verb} everything in {title}")
+            btn.set_visible(bool(n) or can_on)
 
     def apply_search(self):
         words = self.search.get_text().lower().split()
@@ -744,7 +873,8 @@ class HomeWindow(Adw.ApplicationWindow):
             shown = 0
             for widget, text in items:
                 match = all(w in text for w in words)
-                widget.get_parent().set_visible(match)
+                if widget is not None:
+                    widget.get_parent().set_visible(match)
                 shown += match
             flow.set_visible(shown > 0)
             if title is not None:
