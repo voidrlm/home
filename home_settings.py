@@ -165,7 +165,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         code.connect("entry-activated", start)
         page = _subpage("Smart Life", stack)
         page.connect("hidden", lambda *_: self._stop_poll())
-        GLib.idle_add(code.grab_focus)
+        idle(code.grab_focus)
         return page
 
     def _stop_poll(self):
@@ -270,7 +270,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         go.connect("clicked", start)
         password.connect("entry-activated", start)
         email.connect("entry-activated", lambda *_: password.grab_focus())
-        GLib.idle_add(email.grab_focus)
+        idle(email.grab_focus)
         return _subpage("Kasa", Adw.StatusPage(
             icon_name="home-plug-symbolic", title="Link Kasa", css_classes=["compact"],
             description="Sign in with your TP-Link Kasa account. It unlocks your "
