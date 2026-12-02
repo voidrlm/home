@@ -22,10 +22,10 @@ def is_tuya(d):
     return d.get("source") in (None, "tuya")
 
 CSS = """
-.tile { padding: 14px 14px 12px; border-radius: 20px;
+.tile { padding: 8px 48px 8px 8px; border-radius: 14px;
         transition: background-color 220ms ease, color 220ms ease, box-shadow 160ms ease; }
 .tile .tile-name { font-weight: 700; }
-.tile .tile-icon { min-width: 40px; min-height: 40px; border-radius: 13px;
+.tile .tile-icon { min-width: 34px; min-height: 34px; border-radius: 10px;
                    background-color: alpha(currentColor, 0.07);
                    transition: background-color 220ms ease; }
 .tile.on .tile-icon { background-color: alpha(currentColor, 0.14); }
@@ -34,16 +34,16 @@ CSS = """
 .tile-wrap.drop-here .tile { box-shadow: 0 0 0 2px @accent_color; }
 .room-flow { border-radius: 22px; transition: background-color 160ms ease; }
 .room-flow.drop-here { background-color: alpha(@accent_bg_color, 0.08); }
-.room-head { margin: 22px 4px 10px; }
+.room-head { margin: 12px 4px 6px; }
 .room-head.drop-here .room-title { color: @accent_color; }
 .room-count { font-size: 0.9em; opacity: 0.55; font-feature-settings: "tnum"; }
 .room-off { font-size: 0.9em; padding: 2px 10px; min-height: 26px; }
 .room-head .group-icon { opacity: 0.55; }
-.group-empty { padding: 28px; border-radius: 20px; opacity: 0.6;
+.group-empty { padding: 14px; border-radius: 14px; opacity: 0.6;
                border: 2px dashed alpha(currentColor, 0.18); }
 .group-empty.drop-here { opacity: 1; border-color: @accent_color; color: @accent_color;
                          background-color: alpha(@accent_bg_color, 0.08); }
-.tile .tile-state { font-size: 0.9em; opacity: 0.65; }
+.tile .tile-state { font-size: 0.85em; opacity: 0.65; }
 .tile.on { background-color: @accent_bg_color; color: @accent_fg_color; }
 .tile.on.light { background-color: #f6d32d; color: rgba(0, 0, 0, 0.82); }
 .tile.on:hover { background-image: image(alpha(currentColor, 0.08)); }
@@ -51,7 +51,7 @@ CSS = """
     linear-gradient(160deg, #f9e06b, #f6d32d 55%, #f5c211); }
 .tile.on .tile-state { opacity: 0.85; }
 .tile-wrap.offline { opacity: 0.5; }
-.tile-power { min-width: 34px; min-height: 34px; padding: 0;
+.tile-power { min-width: 30px; min-height: 30px; padding: 0;
               background-color: alpha(currentColor, 0.1); }
 .tile-power:hover { background-color: alpha(currentColor, 0.16); }
 .tile-power.on { background-color: @accent_fg_color; color: @accent_bg_color; }
@@ -83,25 +83,27 @@ class Tile(Gtk.Overlay):
         self.win, self.dev_id, self.code, self.room = win, dev_id, code, room
         self.key = card_key(dev_id, code)
         self.card = Gtk.Button(css_classes=["card", "tile"], hexpand=True)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.icon = Gtk.Image(pixel_size=20, halign=Gtk.Align.START,
-                              css_classes=["tile-icon"], margin_bottom=12)
-        self.name = Gtk.Label(xalign=0, css_classes=["tile-name"], wrap=True,
-                              lines=2, ellipsize=Pango.EllipsizeMode.END,
-                              max_width_chars=14, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        # One short row: icon, then name over state; the power button sits on the right.
+        box = Gtk.Box(spacing=10)
+        self.icon = Gtk.Image(pixel_size=18, valign=Gtk.Align.CENTER, css_classes=["tile-icon"])
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        self.name = Gtk.Label(xalign=0, css_classes=["tile-name"],
+                              ellipsize=Pango.EllipsizeMode.END, max_width_chars=14)
         self.state = Gtk.Label(xalign=0, css_classes=["tile-state"],
                                ellipsize=Pango.EllipsizeMode.END)
-        for w in (self.icon, self.name, self.state):
-            box.append(w)
+        text.append(self.name)
+        text.append(self.state)
+        box.append(self.icon)
+        box.append(text)
         self.card.set_child(box)
-        self.card.set_size_request(150, 110)
+        self.card.set_size_request(180, -1)
         self.card.connect("clicked", lambda *_: win.on_tile_clicked(self))
         self.set_child(self.card)
 
         self.power = Gtk.Button(icon_name="system-shutdown-symbolic",
                                 css_classes=["circular", "tile-power"],
-                                halign=Gtk.Align.END, valign=Gtk.Align.START,
-                                margin_top=10, margin_end=10, visible=False)
+                                halign=Gtk.Align.END, valign=Gtk.Align.CENTER,
+                                margin_end=10, visible=False)
         self.power.connect("clicked", lambda *_: win.on_power_clicked(self))
         self.add_overlay(self.power)
 
@@ -696,7 +698,7 @@ class HomeWindow(Adw.ApplicationWindow):
                 continue
             items = []
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                               column_spacing=12, row_spacing=12, css_classes=["room-flow"],
+                               column_spacing=8, row_spacing=8, css_classes=["room-flow"],
                                min_children_per_line=2, max_children_per_line=6)
             self.drop_target(flow, lambda key, room=room: self.move_card(key, room))
             for key, d, code in cards:
