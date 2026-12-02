@@ -22,12 +22,28 @@ def is_tuya(d):
     return d.get("source") in (None, "tuya")
 
 CSS = """
-.tile { padding: 14px 14px 12px; border-radius: 18px; }
+.tile { padding: 14px 14px 12px; border-radius: 20px;
+        transition: background-color 220ms ease, color 220ms ease, box-shadow 160ms ease; }
 .tile .tile-name { font-weight: 700; }
+.tile .tile-icon { min-width: 40px; min-height: 40px; border-radius: 13px;
+                   background-color: alpha(currentColor, 0.07);
+                   transition: background-color 220ms ease; }
+.tile.on .tile-icon { background-color: alpha(currentColor, 0.14); }
+.tile.on.light { background-image: linear-gradient(160deg, #f9e06b, #f6d32d 55%, #f5c211); }
+.tile-wrap.dragging { opacity: 0.3; }
+.tile-wrap.drop-here .tile { box-shadow: 0 0 0 2px @accent_color; }
+.room-flow { border-radius: 22px; transition: background-color 160ms ease; }
+.room-flow.drop-here { background-color: alpha(@accent_bg_color, 0.08); }
+.room-head { margin: 22px 4px 10px; }
+.room-head.drop-here .room-title { color: @accent_color; }
+.room-count { font-size: 0.9em; opacity: 0.55; font-feature-settings: "tnum"; }
+.room-off { font-size: 0.9em; padding: 2px 10px; min-height: 26px; }
 .tile .tile-state { font-size: 0.9em; opacity: 0.65; }
 .tile.on { background-color: @accent_bg_color; color: @accent_fg_color; }
 .tile.on.light { background-color: #f6d32d; color: rgba(0, 0, 0, 0.82); }
 .tile.on:hover { background-image: image(alpha(currentColor, 0.08)); }
+.tile.on.light:hover { background-image: image(alpha(black, 0.04)),
+    linear-gradient(160deg, #f9e06b, #f6d32d 55%, #f5c211); }
 .tile.on .tile-state { opacity: 0.85; }
 .tile-wrap.offline { opacity: 0.5; }
 .tile-power { min-width: 34px; min-height: 34px; padding: 0;
@@ -37,9 +53,7 @@ CSS = """
 .tile-power.on.light { background-color: rgba(0, 0, 0, 0.78); color: #f6d32d; }
 .tile-power.on:hover { opacity: 0.9; }
 .tile-power:disabled { background-color: alpha(currentColor, 0.06); }
-.tile .tile-icon { opacity: 0.8; }
-.tile.on .tile-icon { opacity: 1; }
-.room-title { font-weight: 700; font-size: 1.1em; margin: 18px 4px 8px; }
+.room-title { font-weight: 700; font-size: 1.1em; }
 .qr-card { background: white; border-radius: 16px; padding: 18px; }
 """
 
@@ -59,13 +73,14 @@ def remote_label(key):
 class Tile(Gtk.Overlay):
     """A device card, with a round power button in its top-right corner."""
 
-    def __init__(self, win, dev_id, code=None):
+    def __init__(self, win, dev_id, code=None, room=None):
         super().__init__(css_classes=["tile-wrap"], hexpand=True)
-        self.win, self.dev_id, self.code = win, dev_id, code
+        self.win, self.dev_id, self.code, self.room = win, dev_id, code, room
+        self.key = card_key(dev_id, code)
         self.card = Gtk.Button(css_classes=["card", "tile"], hexpand=True)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.icon = Gtk.Image(pixel_size=26, halign=Gtk.Align.START,
-                              css_classes=["tile-icon"], margin_bottom=14)
+        self.icon = Gtk.Image(pixel_size=20, halign=Gtk.Align.START,
+                              css_classes=["tile-icon"], margin_bottom=12)
         self.name = Gtk.Label(xalign=0, css_classes=["tile-name"], wrap=True,
                               lines=2, ellipsize=Pango.EllipsizeMode.END,
                               max_width_chars=14, wrap_mode=Pango.WrapMode.WORD_CHAR)
@@ -91,6 +106,21 @@ class Tile(Gtk.Overlay):
         hold = Gtk.GestureLongPress()
         hold.connect("pressed", lambda *_: win.on_tile_menu(self))
         self.add_controller(hold)
+
+        # Drag a card onto another card to take its place, or onto a room.
+        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE,
+                              propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        drag.connect("prepare", self._drag_prepare)
+        drag.connect("drag-begin", lambda *_: self.add_css_class("dragging"))
+        drag.connect("drag-end", lambda *_: self.remove_css_class("dragging"))
+        self.add_controller(drag)
+        win.drop_target(self, lambda key: win.move_card(key, self.room, self.key))
+
+    def _drag_prepare(self, src, x, y):
+        # A still image, so the icon doesn't fade with the card being dragged.
+        src.set_icon(Gtk.WidgetPaintable(widget=self.card).get_current_image(),
+                     int(x), int(y))
+        return Gdk.ContentProvider.new_for_value(self.key)
 
     def update(self, d):
         st = d["status"]
@@ -137,6 +167,15 @@ class Tile(Gtk.Overlay):
         self.power.set_tooltip_text(tip)
 
 
+def card_key(dev_id, code):
+    return f"{dev_id}#{code or ''}"
+
+
+def room_of(d):
+    room = d["room"] or "Other"
+    return f"{d['home']} · {room}" if d.get("home") else room
+
+
 def power_key(d, last=None):
     """The IR key the power button sends. Remotes with separate On and Off
     keys alternate, starting with On."""
@@ -166,7 +205,10 @@ class HomeWindow(Adw.ApplicationWindow):
         self.scenes = []
         self.tiles = {}         # id -> [Tile]
         self.ir_power = {}      # remote id -> last PowerOn/PowerOff sent
-        self.sections = []      # (title label | None, flowbox, [(child, search text)])
+        self.sections = []      # (header | None, flowbox, [(child, search text)])
+        self.rooms = {}         # room -> [card keys] as shown
+        self.room_heads = {}    # room -> (count label, turn-off button)
+        self.layout = core.load_layout()
         self.layout_key = None
         self.page = None
 
@@ -180,6 +222,7 @@ class HomeWindow(Adw.ApplicationWindow):
                                       action_name="win.refresh")
         header.pack_start(self.refresh_btn)
         menu = Gio.Menu()
+        menu.append("Reset Card Order", "win.reset-layout")
         menu.append("Settings", "win.settings")
         menu.append("About Home", "app.about")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
@@ -217,6 +260,10 @@ class HomeWindow(Adw.ApplicationWindow):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda *_, f=fn: f())
             self.add_action(a)
+        reset = Gio.SimpleAction(name="reset-layout")
+        reset.connect("activate", lambda *_: self.reset_layout())
+        self.add_action(reset)
+        self._sync_reset()
         app.set_accels_for_action("win.refresh", ["<Ctrl>r", "F5"])
         app.set_accels_for_action("win.settings", ["<Ctrl>comma"])
         app.set_accels_for_action("win.search", ["<Ctrl>f"])
@@ -535,14 +582,32 @@ class HomeWindow(Adw.ApplicationWindow):
         self.update_title()
         self.apply_search()
 
+    def _room_head(self, title, room=None):
+        head = Gtk.Box(spacing=8, css_classes=["room-head"])
+        head.append(Gtk.Label(label=title, xalign=0, css_classes=["room-title"],
+                              ellipsize=Pango.EllipsizeMode.END))
+        if room is not None:
+            count = Gtk.Label(css_classes=["room-count"], hexpand=True, xalign=0)
+            off = Gtk.Button(label="Turn Off", css_classes=["flat", "pill", "room-off"],
+                             valign=Gtk.Align.CENTER, visible=False,
+                             tooltip_text=f"Turn off everything in {title}")
+            off.connect("clicked", lambda *_: self.room_off(room))
+            head.append(count)
+            head.append(off)
+            self.room_heads[room] = (count, off)
+            self.drop_target(head, lambda key: self.move_card(key, room))
+        return head
+
     def _build_layout(self):
         while (child := self.content.get_first_child()):
             self.content.remove(child)
         self.tiles = {}
         self.sections = []
+        self.rooms = {}
+        self.room_heads = {}
 
         if self.scenes:
-            title = Gtk.Label(label="Scenes", xalign=0, css_classes=["room-title"])
+            title = self._room_head("Scenes")
             self.content.append(title)
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
                                column_spacing=8, row_spacing=8,
@@ -557,38 +622,120 @@ class HomeWindow(Adw.ApplicationWindow):
             self.content.append(flow)
             self.sections.append((title, flow, items))
 
-        groups = {}
-        for d in self.devices.values():
-            room = d["room"] or "Other"
-            if d.get("home"):
-                room = f"{d['home']} · {room}"
-            groups.setdefault(room, []).append(d)
-        order = sorted(groups, key=lambda r: (r == "Other",
-                                              min(d.get("room_order", 999) for d in groups[r]),
-                                              r.lower()))
+        # Each card goes to the room it was dragged to, else its own room;
+        # inside a room, dragged order first, then online and named order.
+        moved, order = self.layout["moved"], self.layout["order"]
+        native, groups = {}, {}
+        for d in sorted(self.devices.values(), key=lambda d: (
+                not d["online"], not (d["controls"] or d.get("remote")), d["name"].lower())):
+            home_room = room_of(d)
+            native[home_room] = min(native.get(home_room, 999), d.get("room_order", 999))
+            for code in [c["code"] for c in d["controls"]] or [None]:
+                key = card_key(d["id"], code)
+                groups.setdefault(moved.get(key, home_room), []).append((key, d, code))
+        rooms = sorted(groups, key=lambda r: (r == "Other", native.get(r, 999), r.lower()))
         show_titles = len(groups) > 1 or self.scenes
-        for room in order:
+        for room in rooms:
+            saved = {k: i for i, k in enumerate(order.get(room, []))}
+            cards = sorted(groups[room], key=lambda c: saved.get(c[0], len(saved)))
             title = None
             if show_titles:
-                title = Gtk.Label(label=room if len(groups) > 1 else "Devices",
-                                  xalign=0, css_classes=["room-title"])
+                title = self._room_head(room if len(groups) > 1 else "Devices", room)
                 self.content.append(title)
             items = []
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                               column_spacing=12, row_spacing=12,
+                               column_spacing=12, row_spacing=12, css_classes=["room-flow"],
                                min_children_per_line=2, max_children_per_line=6)
-            devs = sorted(groups[room], key=lambda d: (
-                not d["online"], not (d["controls"] or d.get("remote")), d["name"].lower()))
-            for d in devs:
-                for code in [c["code"] for c in d["controls"]] or [None]:
-                    t = Tile(self, d["id"], code)
-                    self.tiles.setdefault(d["id"], []).append(t)
-                    flow.append(t)
-                    label = next((c["label"] for c in d["controls"] if c["code"] == code), "")
-                    items.append((t, " ".join([d["name"], label, room, d["kind"]]).lower()))
+            self.drop_target(flow, lambda key, room=room: self.move_card(key, room))
+            for key, d, code in cards:
+                t = Tile(self, d["id"], code, room)
+                self.tiles.setdefault(d["id"], []).append(t)
+                flow.append(t)
+                label = next((c["label"] for c in d["controls"] if c["code"] == code), "")
+                items.append((t, " ".join([d["name"], label, room, d["kind"]]).lower()))
+            self.rooms[room] = [c[0] for c in cards]
             self._unfocus_children(flow)
             self.content.append(flow)
             self.sections.append((title, flow, items))
+
+    # ------------------------------------------------------------ arranging
+
+    def drop_target(self, widget, on_drop):
+        """Let cards be dropped on `widget`; on_drop(card key)."""
+        target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        target.connect("enter", lambda *_: (widget.add_css_class("drop-here"),
+                                            Gdk.DragAction.MOVE)[1])
+        target.connect("leave", lambda *_: widget.remove_css_class("drop-here"))
+
+        def drop(_t, key, _x, _y):
+            widget.remove_css_class("drop-here")
+            if not isinstance(key, str) or "#" not in key:
+                return False
+            # Rebuilding removes the drag source mid-drop; let it finish first.
+            idle(on_drop, key)
+            return True
+        target.connect("drop", drop)
+        widget.add_controller(target)
+
+    def move_card(self, key, room, onto=None):
+        """Put card `key` in `room`: in the place of card `onto`, or last."""
+        if key == onto:
+            return
+        src = next((r for r, keys in self.rooms.items() if key in keys), None)
+        if src is None:
+            return
+        rooms = {r: list(keys) for r, keys in self.rooms.items()}
+        old = rooms[src].index(key)
+        dest = rooms.setdefault(room, [])
+        at = dest.index(onto) if onto in dest else len(dest)
+        rooms[src].pop(old)
+        if src == room and onto is None:
+            at = len(dest)
+        dest.insert(at, key)
+        dev = self.devices.get(key.rsplit("#", 1)[0])
+        moved = dict(self.layout["moved"])
+        if dev and room == room_of(dev):
+            moved.pop(key, None)
+        else:
+            moved[key] = room
+        order = dict(self.layout["order"])
+        order[src] = rooms[src]
+        order[room] = dest
+        self.layout = {"order": {r: k for r, k in order.items() if k}, "moved": moved}
+        core.save_layout(self.layout)
+        self._sync_reset()
+        self.layout_key = None
+        self.render()
+
+    def reset_layout(self):
+        self.layout = {"order": {}, "moved": {}}
+        core.save_layout(None)
+        self._sync_reset()
+        self.layout_key = None
+        self.render()
+
+    def _sync_reset(self):
+        a = self.lookup_action("reset-layout")
+        if a:
+            a.set_enabled(bool(self.layout["order"] or self.layout["moved"]))
+
+    def _on_cards(self, room):
+        """(device, code) for each card in `room` that is on."""
+        for key in self.rooms.get(room, []):
+            dev_id, code = key.rsplit("#", 1)
+            d = self.devices.get(dev_id)
+            if d and code and code != "power_go" and d["online"] and d["status"].get(code):
+                yield d, code
+
+    def room_off(self, room):
+        for d, code in list(self._on_cards(room)):
+            self.send(d, {code: False})
+
+    def _update_rooms(self):
+        for room, (count, off) in self.room_heads.items():
+            n = sum(1 for _ in self._on_cards(room))
+            count.set_label(f"{n} on" if n else "")
+            off.set_visible(n > 0)
 
     def apply_search(self):
         words = self.search.get_text().lower().split()
@@ -623,6 +770,7 @@ class HomeWindow(Adw.ApplicationWindow):
         on = sum(1 for d in self.devices.values() if d["online"]
                  for c in d["controls"] if d["status"].get(c["code"]))
         self.title.set_subtitle(f"{on} on" if on else ("All off" if self.devices else ""))
+        self._update_rooms()
 
     def on_device_update(self, d):
         if d.get("vpn") and d["id"] not in self.vpn_warned:
