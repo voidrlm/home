@@ -144,6 +144,18 @@ hardware. If something doesn't work with yours, please
 and that it shows online in the Smart Life app. Devices behind an offline hub (for example IR
 remotes behind an IR blaster) go offline with the hub. Bluetooth-only devices are always offline here.
 
+**A card says "Blocked by VPN".** Your VPN claims the same address range as your home network,
+so traffic for the device goes into the VPN instead of to the device. Add a route for just that
+device to your home Wi-Fi connection (replace the connection name and address with yours; `nmcli
+con show --active` lists the names):
+
+```sh
+nmcli con modify "My Wi-Fi" +ipv4.routes "10.0.0.240/32" && nmcli device reapply wlan0
+```
+
+The route only applies on that Wi-Fi network. Reserving the device's address in your router keeps
+it from changing. To undo it, run the same command with `-ipv4.routes`.
+
 **My Kasa device doesn't appear.** It has to be on the same network as your computer. Press
 refresh. If a banner asks for your Kasa account, link it in Settings.
 

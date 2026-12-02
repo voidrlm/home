@@ -101,7 +101,7 @@ class Tile(Gtk.Overlay):
         self.name.set_label(d["name"])
         sub = control["label"] if control and control["label"] else ""
         if not d["online"]:
-            state = "Offline"
+            state = d.get("offline_reason") or "Offline"
         elif self.code:
             state = "On" if on else "Off"
             if self.code == "power_go":
@@ -157,6 +157,7 @@ class HomeWindow(Adw.ApplicationWindow):
         self.cloud = None
         self.kasa = None
         self.brands = {}        # brand id -> Brand
+        self.vpn_warned = set()
         self.brand_busy = set()
         self.brand_due = {}     # brand id -> monotonic time of next refresh
         self.brand_pool = ThreadPoolExecutor(8)
@@ -624,6 +625,11 @@ class HomeWindow(Adw.ApplicationWindow):
         self.title.set_subtitle(f"{on} on" if on else ("All off" if self.devices else ""))
 
     def on_device_update(self, d):
+        if d.get("vpn") and d["id"] not in self.vpn_warned:
+            self.vpn_warned.add(d["id"])
+            self.toasts.add_toast(Adw.Toast(timeout=10, title=GLib.markup_escape_text(
+                f"{d['name']} is on your home network, but your VPN ({d['vpn']}) is "
+                f"sending traffic for {d['host']} away from it")))
         if d.get("removed"):
             self.devices.pop(d["id"], None)
             self.render()
