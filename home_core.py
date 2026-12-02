@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
-VERSION = "1.3"
+VERSION = "1.4"
 ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -59,9 +59,11 @@ def _read_json(path: Path, default):
 
 def load_layout():
     """Where the user dragged cards: {"order": {room: [card keys]},
-    "moved": {card key: room}} for cards moved out of their own room."""
+    "moved": {card key: room} for cards moved out of their own room,
+    "groups": [{"id": "group:…", "name": …}] made by the user}."""
     data = _read_json(LAYOUT_FILE, {})
-    return {"order": data.get("order") or {}, "moved": data.get("moved") or {}}
+    return {"order": data.get("order") or {}, "moved": data.get("moved") or {},
+            "groups": data.get("groups") or []}
 
 
 def save_layout(layout):
