@@ -2,6 +2,7 @@
 
 from gi.repository import Adw, GLib, Gtk
 
+import brands
 import home_core as core
 
 USER_CODE_HELP = ("In the Smart Life app, go to Me → Settings (gear) → "
@@ -25,8 +26,8 @@ def _pill(label, suggested=True):
 
 class SettingsDialog(Adw.PreferencesDialog):
     def __init__(self, win):
-        super().__init__(title="Settings", search_enabled=False,
-                         content_width=540, content_height=600)
+        super().__init__(title="Settings", search_enabled=True,
+                         content_width=560, content_height=680)
         self.win = win
         self.login = None
         self.poll_id = 0
@@ -36,29 +37,34 @@ class SettingsDialog(Adw.PreferencesDialog):
         page = Adw.PreferencesPage(title="Accounts", icon_name="system-users-symbolic")
         self.add(page)
 
-        tuya = Adw.PreferencesGroup(
-            title="Tuya / Smart Life",
-            description="Devices from the Smart Life or Tuya Smart app, "
-                        "controlled through Tuya's cloud.")
-        self.tuya_row = Adw.ActionRow(title="Smart Life account")
-        self.tuya_row.add_prefix(Gtk.Image(icon_name="home-light-symbolic"))
+        groups = {}
+        for gid, title in brands.GROUPS:
+            groups[gid] = Adw.PreferencesGroup(title=title)
+            page.add(groups[gid])
+
+        self.tuya_row = Adw.ActionRow(title="Tuya / Smart Life")
+        self.tuya_row.add_prefix(Gtk.Image(icon_name="home-plug-symbolic"))
         self.tuya_btn = Gtk.Button(valign=Gtk.Align.CENTER)
         self.tuya_btn.connect("clicked", lambda *_: self.on_tuya())
         self.tuya_row.add_suffix(self.tuya_btn)
-        tuya.add(self.tuya_row)
-        page.add(tuya)
+        groups["plugs"].add(self.tuya_row)
 
-        kasa = Adw.PreferencesGroup(
-            title="Kasa",
-            description="TP-Link Kasa plugs, switches and bulbs, controlled "
-                        "directly on your network.")
-        self.kasa_row = Adw.ActionRow(title="Kasa account")
+        self.kasa_row = Adw.ActionRow(title="TP-Link Kasa and Tapo")
         self.kasa_row.add_prefix(Gtk.Image(icon_name="home-plug-symbolic"))
         self.kasa_btn = Gtk.Button(valign=Gtk.Align.CENTER)
         self.kasa_btn.connect("clicked", lambda *_: self.on_kasa())
         self.kasa_row.add_suffix(self.kasa_btn)
-        kasa.add(self.kasa_row)
-        page.add(kasa)
+        groups["plugs"].add(self.kasa_row)
+
+        self.brand_rows = {}
+        for cls in brands.ALL:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(cls.name))
+            row.add_prefix(Gtk.Image(icon_name=core.ICONS.get(cls.kind, core.ICONS["other"])))
+            btn = Gtk.Button(valign=Gtk.Align.CENTER)
+            btn.connect("clicked", lambda _b, c=cls: self.on_brand(c))
+            row.add_suffix(btn)
+            groups[cls.group].add(row)
+            self.brand_rows[cls.id] = (row, btn)
 
         self.connect("closed", lambda *_: self._stop_poll())
         self.update()
@@ -67,7 +73,7 @@ class SettingsDialog(Adw.PreferencesDialog):
 
     def _count(self, source):
         n = sum(1 for d in self.win.devices.values()
-                if (d.get("source") == "kasa") == (source == "kasa"))
+                if (d.get("source") or "tuya") == source)
         return f"{n} device{'' if n == 1 else 's'}"
 
     def _set_button(self, btn, linked):
@@ -79,14 +85,28 @@ class SettingsDialog(Adw.PreferencesDialog):
     def update(self):
         linked = self.win.cloud is not None
         self.tuya_row.set_subtitle(f"Linked · {self._count('tuya')}" if linked
-                                   else "Not linked")
+                                   else "Smart Life and Tuya Smart app devices")
         self._set_button(self.tuya_btn, linked)
         kasa = self.win.kasa
         linked = bool(kasa and kasa.linked)
         self.kasa_row.set_subtitle(f"Linked as {kasa.email} · {self._count('kasa')}"
-                                   if linked else "Not linked")
+                                   if linked else "Kasa and Tapo plugs, switches and bulbs, "
+                                   "on your network")
         self._set_button(self.kasa_btn, linked)
         self.kasa_btn.set_sensitive(kasa is not None)
+        for bid, (row, btn) in self.brand_rows.items():
+            cls = brands.BY_ID[bid]
+            linked = bid in self.win.brands
+            if linked:
+                n = sum(1 for d in self.win.devices.values() if d.get("source") == bid)
+                busy = bid in self.win.brand_busy and not n
+                row.set_subtitle("Linked · " + ("loading…" if busy else self._count(bid)))
+            elif not cls.available():
+                row.set_subtitle("Needs an update — reinstall Home")
+            else:
+                row.set_subtitle(GLib.markup_escape_text(cls.blurb))
+            self._set_button(btn, linked)
+            btn.set_sensitive(linked or cls.available())
 
     def _confirm(self, heading, body, then):
         dlg = Adw.AlertDialog(heading=heading, body=body, close_response="cancel")
@@ -277,3 +297,95 @@ class SettingsDialog(Adw.PreferencesDialog):
                         "devices on your own network; the login is kept in your "
                         "keyring.",
             child=Adw.Clamp(maximum_size=360, child=box)))
+
+    # ------------------------------------------------------------ other brands
+
+    def on_brand(self, cls):
+        if cls.id in self.win.brands:
+            self._confirm(f"Unlink {cls.name}?",
+                          f"Home forgets this {cls.name} link and its devices disappear "
+                          "from Home until you link again.",
+                          lambda: (self.win.unlink_brand(cls.id), self.update()))
+            return
+        self.push_subpage(self._brand_page(cls))
+
+    def _brand_page(self, cls):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        entries = {}
+        if cls.fields:
+            lst = Gtk.ListBox(css_classes=["boxed-list"],
+                              selection_mode=Gtk.SelectionMode.NONE)
+            for f in cls.fields:
+                title = f.label + (" (optional)" if f.optional else "")
+                row = (Adw.PasswordEntryRow(title=title) if f.kind == "password"
+                       else Adw.EntryRow(title=title))
+                row.set_text(f.default)
+                lst.append(row)
+                entries[f.key] = row
+            box.append(lst)
+        status = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, visible=False,
+                           css_classes=["dim-label"])
+        go = _pill("Link")
+        box.append(go)
+        box.append(status)
+        alive = {"page": True}
+
+        def values():
+            return {k: e.get_text().strip() if not isinstance(e, Adw.PasswordEntryRow)
+                    else e.get_text() for k, e in entries.items()}
+
+        def check(*_):
+            v = values()
+            go.set_sensitive(all(v[f.key] for f in cls.fields if not f.optional))
+
+        for e in entries.values():
+            e.connect("changed", check)
+        check()
+
+        def start(*_):
+            if not go.get_sensitive():
+                return
+            go.set_sensitive(False)
+            go.set_child(Adw.Spinner())
+            status.set_label(cls.press_hint or "Looking for your devices…")
+            status.set_visible(True)
+            v = values()
+
+            def done(fut):
+                if not alive["page"]:
+                    return
+                go.set_child(None)
+                go.set_label("Link")
+                go.set_sensitive(True)
+                status.set_visible(False)
+                try:
+                    cfg = fut.result()
+                    brands.save_config(cls.id, cfg)
+                except Exception as e:
+                    self.add_toast(Adw.Toast(title=GLib.markup_escape_text(
+                        brands.friendly(e, cls.name)), timeout=6))
+                    return
+                self.win.link_brand(cls.id, cfg)
+                self.pop_subpage()
+                self.update()
+                self.add_toast(Adw.Toast(title=GLib.markup_escape_text(f"{cls.name} linked")))
+
+            self.win.brand_pool.submit(cls.link, v).add_done_callback(
+                lambda f: idle(done, f))
+
+        go.connect("clicked", start)
+        rows = list(entries.values())
+        for i, e in enumerate(rows):
+            if i + 1 < len(rows):
+                e.connect("entry-activated", lambda _e, n=rows[i + 1]: n.grab_focus())
+            else:
+                e.connect("entry-activated", start)
+        if rows:
+            idle(rows[0].grab_focus)
+        page = _subpage(cls.name, Adw.StatusPage(
+            icon_name=core.ICONS.get(cls.kind, core.ICONS["other"]),
+            title=GLib.markup_escape_text(f"Link {cls.name}"), css_classes=["compact"],
+            description=GLib.markup_escape_text(cls.help),
+            child=Adw.Clamp(maximum_size=380, child=box)))
+        page.connect("hidden", lambda *_: alive.update(page=False))
+        return page

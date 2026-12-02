@@ -27,10 +27,11 @@ check_optional() { :; }
 after_install() {
     # Tuya's and Kasa's Python libraries live in a private runtime, not system-wide.
     local rt="${XDG_DATA_HOME:-$HOME/.local/share}/home/runtime"
-    say "Setting up the Tuya and Kasa libraries…"
+    say "Setting up the device libraries…"
     if python3 -m venv --system-site-packages "$rt" &&
        "$rt/bin/python" -m pip install -q --disable-pip-version-check -U \
-           tuya-device-sharing-sdk cryptography qrcode python-kasa; then
+           tuya-device-sharing-sdk cryptography qrcode python-kasa \
+           zeroconf meross-iot pyvesync pywemo aioesphomeapi; then
         :
     else
         warn "Couldn't set them up now; Home will offer to do it when it starts."

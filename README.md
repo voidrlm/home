@@ -6,15 +6,16 @@
 
 **Turn your smart plugs, lights and switches on and off from GNOME.**
 
-Works with **Tuya / Smart Life** devices (thousands of brands sold under their own names) and
-**TP-Link Kasa** devices, side by side in one window, grouped by room.
+Works with **23 brands and platforms**, side by side in one window, grouped by room: Tuya /
+Smart Life (thousands of brands sold under their own names), TP-Link Kasa and Tapo, Philips Hue,
+Home Assistant, IKEA, Shelly, LIFX, Govee and more. See the [full list](#supported-brands).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![GTK 4 + libadwaita](https://img.shields.io/badge/GTK%204-libadwaita-4a86cf)
 ![Linux](https://img.shields.io/badge/platform-Linux-informational)
 [![Latest release](https://img.shields.io/github/v/release/voidrlm/home)](https://github.com/voidrlm/home/releases)
 
-[Install](#install) · [Link your accounts](#link-your-accounts) · [Features](#features) · [Privacy](#privacy) · [FAQ](#faq)
+[Install](#install) · [Link your accounts](#link-your-accounts) · [Supported brands](#supported-brands) · [Features](#features) · [Privacy](#privacy) · [FAQ](#faq)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/devices.png">
@@ -44,9 +45,10 @@ To remove it: `curl -fsSL https://raw.githubusercontent.com/voidrlm/home/main/in
 
 ## Link your accounts
 
-Open the menu → **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) and link one or both:
+Open the menu → **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>), find your brand (there's a search
+button at the top) and press **Link**. Each brand's page says exactly what to enter.
 
-<img src="screenshots/settings.png" alt="Settings with a Tuya / Smart Life account and a Kasa account, each with a Link or Unlink button" width="640">
+<img src="screenshots/settings.png" alt="Settings listing Philips Hue, Home Assistant, IKEA DIRIGERA and other brands, each with a Link button" width="640">
 
 **Tuya / Smart Life:** no developer account needed.
 
@@ -61,16 +63,53 @@ may say *Home Assistant*: Home uses the same official Tuya sign-in that Home Ass
 accepts commands after this; older devices work without it. Home finds Kasa devices on your
 network by itself and shows a banner when one needs the login.
 
+## Supported brands
+
+| | Brand | How it connects | What you need |
+|---|---|---|---|
+| **Hubs** | Philips Hue | Hue Bridge, your network | Press the bridge button |
+| | Home Assistant | Your Home Assistant | Address + long-lived access token |
+| | IKEA DIRIGERA | DIRIGERA hub, your network | Press the hub's action button |
+| | Zigbee2MQTT | Your MQTT broker | Broker address (+ login) |
+| | deCONZ / Phoscon | ConBee / RaspBee gateway | Gateway address + "Authenticate app" |
+| | Hubitat | Maker API, your network | The Maker API "Get All Devices" link |
+| | openHAB | Your openHAB | Address + API token |
+| | Domoticz | Your Domoticz | Address (+ login) |
+| **Lights** | LIFX | LIFX cloud | Personal access token |
+| | Govee | Govee cloud | API key from the Govee Home app |
+| | WiZ (Philips Wi-Fi) | Your network | Nothing — found automatically |
+| | Yeelight | Your network | Turn on LAN Control in the Yeelight app |
+| | Nanoleaf | Your network | Hold the controller's power button |
+| | Elgato Key Light | Your network | Nothing — found automatically |
+| **Plugs and more** | Tuya / Smart Life | Tuya cloud | Scan a QR code with the Smart Life app |
+| | TP-Link Kasa and Tapo | Your network | Your TP-Link account (newer firmware only) |
+| | Shelly | Your network | Nothing (device password if you set one) |
+| | Meross | Meross cloud | Meross account |
+| | SwitchBot | SwitchBot cloud | Token + secret from the SwitchBot app |
+| | VeSync (Etekcity, Levoit) | VeSync cloud | VeSync account |
+| | Belkin Wemo | Your network | Nothing — found automatically |
+| | Tasmota | Your network | Device addresses |
+| | ESPHome | Your network | API encryption key |
+
+Through Home Assistant, Hubitat, openHAB, Domoticz or Zigbee2MQTT you can reach almost anything
+else, including Google, Alexa, SmartThings, Z-Wave and Matter devices.
+
+Home has been tested against each brand's published API, but not every brand with real
+hardware. If something doesn't work with yours, please
+[open an issue](https://github.com/voidrlm/home/issues).
+
 ## Features
 
 - **Tap a tile, or its power button, to switch it.** Lights that are on glow yellow, everything
   else turns blue. The title shows how many things are on.
 - **IR remotes get a power button too:** it sends Power, or alternates On and Off for remotes that
   have separate keys.
-- **Rooms and scenes** from the Smart Life app. Scenes are one-tap buttons at the top.
+- **Rooms** from Smart Life, Hue, Home Assistant, IKEA, Hubitat, LIFX and ESPHome; **scenes**
+  from the Smart Life app. Scenes are one-tap buttons at the top.
 - **Multi-gang switches and power strips** get one tile per button or outlet.
 - **Right-click (or long-press) a light** for a brightness slider. **Curtains** get open / stop / close.
 - **IR remotes** from a Tuya IR blaster open a button pad (power, volume, channels, …).
+  SwitchBot Hub remotes get on/off.
 - **Robot vacuums:** tap to clean, right-click to send it back to the dock.
 - **Sensors** show their reading, such as temperature, humidity, door open/closed, or low battery.
 - **Live:** changes made from a wall switch or your phone show up right away.
@@ -87,6 +126,10 @@ network by itself and shows a banner when one needs the login.
 
 ## Privacy
 
+- **Logins, tokens and keys** for every brand except Tuya are kept in the GNOME keyring, never in
+  a plain file.
+- **Local brands** (Hue, IKEA, Shelly, WiZ, Yeelight, Nanoleaf, Elgato, Wemo, Tasmota, ESPHome,
+  Kasa) are controlled directly on your network and never leave it.
 - **Tuya:** Home talks to Tuya's cloud with Tuya's official
   [device-sharing SDK](https://github.com/tuya/tuya-device-sharing-sdk). The sign-in token is kept in
   `~/.config/home/auth.json`, readable only by you. **Unlink** in Settings revokes it.
@@ -108,8 +151,12 @@ refresh. If a banner asks for your Kasa account, link it in Settings.
 curtains, IR buttons and scenes. Use a scene from the Smart Life app for anything fancier, and it
 shows up in Home as a button.
 
-**Where are things stored?** Accounts in `~/.config/home` and the keyring; the Tuya and Kasa
-libraries in `~/.local/share/home/runtime`.
+**A brand found nothing.** Brands that find devices by themselves need your computer and the
+devices on the same network, and some routers block discovery between Wi-Fi and wired. Enter the
+address by hand where the link page offers it.
+
+**Where are things stored?** Logins in the keyring (the Tuya token in `~/.config/home/auth.json`), the list of linked brands and a device cache in
+`~/.config/home`, the device libraries in `~/.local/share/home/runtime`.
 
 ## License
 

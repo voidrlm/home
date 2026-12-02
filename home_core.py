@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
-VERSION = "1.1.1"
+VERSION = "1.2"
 ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -25,7 +25,8 @@ _xdg_data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
 CONFIG_DIR = Path(os.environ.get("HOMEAPP_CONFIG_DIR") or _xdg_config / "home")
 DATA_DIR = Path(os.environ.get("HOMEAPP_DATA_DIR") or _xdg_data / "home")
 RUNTIME = DATA_DIR / "runtime"
-RUNTIME_PACKAGES = ["tuya-device-sharing-sdk", "cryptography", "qrcode", "python-kasa"]
+RUNTIME_PACKAGES = ["tuya-device-sharing-sdk", "cryptography", "qrcode", "python-kasa",
+                    "zeroconf", "meross-iot", "pyvesync", "pywemo", "aioesphomeapi"]
 
 AUTH_FILE = CONFIG_DIR / "auth.json"
 CACHE_FILE = CONFIG_DIR / "cache.json"
@@ -78,8 +79,10 @@ def load_cache():
     return _read_json(CACHE_FILE, {"devices": [], "scenes": []})
 
 
-def save_cache(devices, scenes):
-    _write_json(CACHE_FILE, {"devices": devices, "scenes": scenes})
+def save_cache(devices, scenes, **extra):
+    cache = load_cache()
+    cache.update(devices=devices, scenes=scenes, **extra)
+    _write_json(CACHE_FILE, cache, private=True)
 
 
 def runtime_ready():
@@ -88,6 +91,11 @@ def runtime_ready():
         import cryptography  # noqa: F401
         import qrcode  # noqa: F401
         import kasa  # noqa: F401
+        import zeroconf  # noqa: F401
+        import meross_iot  # noqa: F401
+        import pyvesync  # noqa: F401
+        import pywemo  # noqa: F401
+        import aioesphomeapi  # noqa: F401
         return True
     except ImportError:
         return False
@@ -270,6 +278,8 @@ def describe(dev, room=None, home=None):
 
 def reading(d):
     """Short read-out for devices without a switch (sensors etc.)."""
+    if d.get("reading"):
+        return d["reading"]
     st, sc = d["status"], d.get("scales", {})
 
     def num(code):
