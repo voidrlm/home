@@ -188,7 +188,8 @@ class Kasa:
                 dev = await asyncio.wait_for(self._connect(cfg), 8)
                 await self._adopt(dev)
             except Exception:
-                self.on_update(offline(mac, s.get("alias", "Kasa device")))
+                self.on_update(offline(mac, s.get("alias", "Kasa device"),
+                                       s["config"].get("host")))
         self.on_login_needed(sorted(self.pending))
 
     async def _poll(self):
@@ -197,7 +198,7 @@ class Kasa:
                 await dev.update()
                 self.on_update(describe(dev))
             except Exception:
-                self.on_update(offline(dev.mac, dev.alias or dev.model))
+                self.on_update(offline(dev.mac, dev.alias or dev.model, dev.host))
 
     async def _link(self, email, password):
         from kasa import AuthenticationError, Credentials
@@ -294,8 +295,10 @@ def describe(dev):
     }
 
 
-def offline(mac, alias):
+def offline(mac, alias, host=None):
+    vpn = core.route_problem(host) if host else None
     return {
+        "offline_reason": "Blocked by VPN" if vpn else None, "host": host, "vpn": vpn,
         "id": "kasa:" + mac, "source": "kasa", "name": alias, "category": "kasa",
         "kind": "plug", "icon": core.ICONS["plug"], "online": False, "room": None,
         "home": None, "controls": [{"code": "on", "label": ""}], "bright": None,

@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
-VERSION = "1.2"
+VERSION = "1.2.1"
 ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -110,6 +110,30 @@ def runtime_install_argv():
         [py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-U",
          *RUNTIME_PACKAGES],
     ]
+
+
+def route_problem(host):
+    """If `host` is on a network this computer is directly connected to, but
+    traffic to it is routed out of another interface (typically a VPN that
+    claims the same address range), return that interface's name."""
+    import ipaddress
+    import subprocess
+    try:
+        ip = ipaddress.ip_address(host)
+
+        def ipj(*args):
+            return json.loads(subprocess.run(["ip", "-j", *args], capture_output=True,
+                                             text=True, timeout=2).stdout or "[]")
+        route = ipj("route", "get", host)[0]
+        for iface in ipj("-4", "addr"):
+            for a in iface.get("addr_info", []):
+                net = ipaddress.ip_network(f"{a['local']}/{a['prefixlen']}", strict=False)
+                if ip in net and iface["ifname"] != route.get("dev") \
+                        and not net.prefixlen == 32:
+                    return route.get("dev")
+    except Exception:
+        pass
+    return None
 
 
 def qr_matrix(text):
