@@ -106,6 +106,10 @@ hardware. If something doesn't work with yours, please
   have separate keys.
 - **Rooms** from Smart Life, Hue, Home Assistant, IKEA, Hubitat, LIFX and ESPHome; **scenes**
   from the Smart Life app. Scenes are one-tap buttons at the top.
+- **Drag cards to arrange them.** Drop a card on another to take its place, or on a room's name to
+  move it there. Your order is kept in `~/.config/home/layout.json`; **Reset Card Order** in the
+  menu puts everything back.
+- **Each room** shows how many things are on, with a **Turn Off** button for the whole room.
 - **Multi-gang switches and power strips** get one tile per button or outlet.
 - **Right-click (or long-press) a light** for a brightness slider. **Curtains** get open / stop / close.
 - **IR remotes** from a Tuya IR blaster open a button pad (power, volume, channels, …).

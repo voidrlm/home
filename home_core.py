@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
-VERSION = "1.2.1"
+VERSION = "1.3"
 ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -30,6 +30,7 @@ RUNTIME_PACKAGES = ["tuya-device-sharing-sdk", "cryptography", "qrcode", "python
 
 AUTH_FILE = CONFIG_DIR / "auth.json"
 CACHE_FILE = CONFIG_DIR / "cache.json"
+LAYOUT_FILE = CONFIG_DIR / "layout.json"
 
 # Tuya's client id and schema for the device-sharing QR login.
 CLIENT_ID = "HA_3y9q4ak7g4ephrvke"
@@ -54,6 +55,23 @@ def _read_json(path: Path, default):
             return json.load(f)
     except (OSError, ValueError):
         return default
+
+
+def load_layout():
+    """Where the user dragged cards: {"order": {room: [card keys]},
+    "moved": {card key: room}} for cards moved out of their own room."""
+    data = _read_json(LAYOUT_FILE, {})
+    return {"order": data.get("order") or {}, "moved": data.get("moved") or {}}
+
+
+def save_layout(layout):
+    if layout is None:
+        try:
+            LAYOUT_FILE.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        _write_json(LAYOUT_FILE, layout)
 
 
 def load_auth():
