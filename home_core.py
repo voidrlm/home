@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 
 APP_ID = os.environ.get("HOMEAPP_APP_ID", "io.github.voidrlm.Home")
-VERSION = "1.4"
+VERSION = "2.0"
 ICON = "io.github.voidrlm.Home"
 
 _xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -85,6 +85,17 @@ def load_auth():
 
 def save_auth(auth):
     _write_json(AUTH_FILE, auth, private=True)
+
+
+def newer_auth(auth):
+    """Home can be running in two places, this app and the helper behind Desk's phone page, and each
+    renews the Smart Life sign-in when it runs out (which saves it).  This is the sign-in as saved now if the
+    other one has renewed it since `auth` was read, else None: carry on with it rather than with one
+    that has been replaced."""
+    disk = load_auth()
+    if disk and auth and disk["token_info"].get("refresh_token") != (auth.get("token_info") or {}).get("refresh_token"):
+        return disk
+    return None
 
 
 def clear_auth():

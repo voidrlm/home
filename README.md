@@ -105,14 +105,18 @@ hardware. If something doesn't work with yours, please
 - **IR remotes get a power button too:** it sends Power, or alternates On and Off for remotes that
   have separate keys.
 - **Rooms** from Smart Life, Hue, Home Assistant, IKEA, Hubitat, LIFX and ESPHome; **scenes**
-  from the Smart Life app. Scenes are one-tap buttons at the top.
+  from the Smart Life app. Scenes are one-tap buttons.
+- **A shelf of rooms** stands beside the page once you have more than one room: a line for everything
+  and one for each group and room, lit while something there is on, with the scenes under them. Pick
+  a line to see that room alone. In a narrow window the shelf steps aside and the page shows every
+  room.
 - **Drag cards to arrange them.** Drop a card on another to take its place, or on a room's name to
   move it there. Your order is kept in `~/.config/home/layout.json`; **Reset Card Order** in the
   menu puts everything back.
 - **Groups:** make your own with **New Group…** in the menu (<kbd>Ctrl</kbd>+<kbd>N</kbd>), such as
   "Desk" or "Movie Night", and drag cards into it from any room. A group has one **Turn On / Turn
-  Off** button for everything in it, and its ⋮ menu renames or deletes it. Deleting a group sends
-  its cards back to their rooms.
+  Off** button for everything in it; with the group open, the menu renames or deletes it. Deleting a
+  group sends its cards back to their rooms.
 - **Each room** shows how many things are on, with a **Turn Off** button for the whole room.
 - **Multi-gang switches and power strips** get one tile per button or outlet.
 - **Right-click (or long-press) a light** for a brightness slider. **Curtains** get open / stop / close.
